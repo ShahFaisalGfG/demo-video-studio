@@ -1,6 +1,6 @@
 ---
 name: demo-video-studio
-description: "Create narrated screen tutorials, product demos, how-to guides, and course lessons from a website or desktop app, for YouTube, Shorts, TikTok, Reels, LinkedIn, docs, and training. Records the workflow with a smooth cursor and focus zooms, narrates it with local voices (Kokoro or Piper, or your own cloned voice), checks every word with speech recognition, and exports 16:9, 9:16, and 1:1 videos with captions (word-highlight captions included), chapters, intro and outro cards, thumbnails, and music under the voice. Also revises existing videos fast."
+description: "Create narrated screen tutorials, product demos, how-to guides, and course lessons from a website or desktop app, for YouTube, Shorts, TikTok, Reels, LinkedIn, docs, and training. Records the workflow with a smooth cursor and focus zooms, narrates it with local voices (Kokoro or Piper, or your own cloned voice), checks every word with speech recognition, and exports 16:9, 9:16, and 1:1 videos with captions (word-highlight captions included), chapters, intro and outro cards, thumbnails, and music under the voice. Also revises existing videos fast. Use it for a demo video, and for short requests about this skill, also called demo studio or video studio: setup or \"set up demo-video-studio\", status, show or change defaults, list voices, preview a voice, list cloned voices, clone my voice."
 ---
 
 # Demo Video Studio
@@ -12,6 +12,44 @@ The user's instructions take precedence over this workflow. This skill does not 
 Read [reference.md](reference.md) when the task needs detailed schemas, authentication refresh, evidence formats, subtitle alignment, patching, or troubleshooting.
 
 Read [references/tutorials.md](references/tutorials.md) for new demos, how-to guides, and training videos. Read [references/creator.md](references/creator.md) for Shorts, TikTok, Reels, feed posts, course lessons, caption styles, music, cards, chapters, and thumbnails. Read [references/delivery.md](references/delivery.md) for paired video exports, ASS captions, audio replacement, speed changes, or silent cuts. Read [references/voice-cloning.md](references/voice-cloning.md) before narrating in a user's own voice. Use the existing user brief to make routine choices without repeating questions.
+
+## Short requests
+
+Answer these with one command. Add `--json` to read the result as data. Every command has `--help`.
+
+| The user asks | Run |
+|---|---|
+| "Set up demo-video-studio", "setup", or pastes the setup prompt | See [Set up](#set-up) |
+| "Is it ready?", "status" | `node "$HOME/.demo_video/scripts/studio.mjs" status` |
+| "Show my settings" | `node "$HOME/.demo_video/scripts/studio.mjs" config` |
+| "Use af_heart from now on" | `node "$HOME/.demo_video/scripts/studio.mjs" config set voice af_heart` |
+| "Speak a little slower by default" | `node "$HOME/.demo_video/scripts/studio.mjs" config set speed 0.95` |
+| "Back to the standard settings" | `node "$HOME/.demo_video/scripts/studio.mjs" config reset` |
+| "List voices", "Spanish voices" | `node "$HOME/.demo_video/scripts/studio.mjs" voices`, with `--language spanish` or `--provider kokoro` to narrow it |
+| "Let me hear bf_emma" | `node "$HOME/.demo_video/scripts/studio.mjs" voices preview bf_emma` |
+| "List my cloned voices" | `node "$HOME/.demo_video/scripts/studio.mjs" voices --cloned` |
+| "Clone my voice" | Read [references/voice-cloning.md](references/voice-cloning.md), then `node "$HOME/.demo_video/scripts/studio.mjs" clone my-voice` and follow the step it prints |
+
+When the user asks what they can choose, show a short selection and name the full list; do not paste every voice. If a command says the skill is not set up yet, offer to set it up.
+
+## Set up
+
+1. From this skill directory, list the checks and the download sizes. Nothing is installed:
+
+   ```bash
+   node <skill-dir>/scripts/studio.mjs setup --plan
+   ```
+
+2. Tell the user what will be downloaded and how large it is. When a check fails, give them the one instruction it prints, then run the plan again.
+3. When the user asked for setup, go ahead. It takes several minutes on a first run, so run it in the background if your tools have a time limit:
+
+   ```bash
+   node <skill-dir>/scripts/studio.mjs setup
+   ```
+
+4. Setup ends with a test video of about ten seconds, recorded, narrated, and checked on this computer. Give the user its path and offer two or three next requests, such as hearing the voices or making a first video.
+
+Setup is safe to run again and installs only what is missing. `--basic` leaves out narration checking, which saves about 1.9 GB. It never installs voice cloning: that is 5 to 8 GB per engine, so name the size and ask first.
 
 ## Prepare the flow
 
@@ -29,12 +67,14 @@ Run the bundled bootstrap from this skill directory before each task. It is fast
 
 ```bash
 node <skill-dir>/scripts/bootstrap.mjs
-node ~/.demo_video/scripts/doctor.mjs
+node "$HOME/.demo_video/scripts/studio.mjs" status
 ```
+
+The commands in this file run as written in Bash and in PowerShell: keep the quotes around `"$HOME/..."` and keep each command on one line. In cmd, write `%USERPROFILE%` for `$HOME`.
 
 Do not install recorder, browser, speech, OCR, or FFmpeg dependencies into the target project.
 
-Bootstrap checks once a day for a newer signed release of this skill. When it prints `[bootstrap] demo-video <version> is available`, pass that line on to the user and ask whether to update. Run the update command it names (`node <skill-dir>/scripts/update-skill.mjs`) only after the user agrees, and only before work starts or after delivery, never while a recording or render is running, because it replaces the skill folders. The command verifies the release signature and archive checksum, updates every installed copy, and keeps the previous copy as a backup in `~/.demo_video/backups/<host>/`, outside the skill folders. Run bootstrap again from the updated skill afterward. If the user declines, continue with the installed version.
+Bootstrap checks once a day for a newer signed release of this skill. When it prints `[bootstrap] demo-video-studio <version> is available`, pass that line on to the user and ask whether to update. Run the update command it names (`node <skill-dir>/scripts/update-skill.mjs`) only after the user agrees, and only before work starts or after delivery, never while a recording or render is running, because it replaces the skill folders. The command verifies the release signature and archive checksum, updates every installed copy, and keeps the previous copy as a backup in `~/.demo_video/backups/<host>/`, outside the skill folders. Run bootstrap again from the updated skill afterward. If the user declines, continue with the installed version.
 
 ## Write the recording definition
 
@@ -91,7 +131,7 @@ Before synthesizing any audio, read the complete script and correct awkward word
 Run the text-only review and fix the definition before rendering. Review both the text viewers will read and the text the voice will say.
 
 ```bash
-node ~/.demo_video/scripts/generate-narration.mjs demo/<name>.recording.json --review
+node "$HOME/.demo_video/scripts/generate-narration.mjs" demo/<name>.recording.json --review
 ```
 
 Write the approved caption in `narration`. Use canonical spellings such as `google.com` and `API`, and write complete email addresses with their domain suffix. The script prepares the complete narration before synthesis. It automatically speaks common domains as "google dot com" and reads the at sign and dots aloud in email addresses. A spoken address in `narration`, such as "google dot com", is captioned as `google.com`, and the review lists each such change; write "dot-com" when you mean the word. Use `narrationConfig.pronunciations` or `pronunciationFile` for project terms and address exceptions. Set `strictNarration: true` for production work so long sentences and unknown acronyms stop the render.
@@ -99,6 +139,8 @@ Write the approved caption in `narration`. Use canonical spellings such as `goog
 Both engines read plain capitals letter by letter, so map a spelled abbreviation to itself (`"SPF": "SPF"`). Never spell letters with spaces or as words: "A P I" is read as "a P I" and "ay pee eye" as "eye pee eye". Use hyphenated letters (`"AWS": "A-W-S"`) for the few abbreviations read as words. Plurals such as "IDs" are spelled automatically ("I-Dees") so the s stays audible. For words spelled alike but said differently, set `spokenNarration` on the step: the caption keeps `narration` and the voice speaks the override, for example past-tense "read" written as "red".
 
 Kokoro reports when every word is spoken, so captions are timed from the narration itself and `generate-subtitles.mjs` writes phrase-level cues and a `<name>.words.json` sidecar without a speech-alignment pass. For narration in the user's own voice, set `engine: "clone"` with a voice profile; read [references/voice-cloning.md](references/voice-cloning.md) first, because cloning requires the speaker's recorded consent and two of its four engines forbid commercial use.
+
+The user's own defaults (`studio.mjs config`) apply wherever `narrationConfig` has no value of its own, so set `engine`, a voice, or `speed` in a definition only when this video needs a value of its own. A changed default makes earlier narration stale, and the compiler asks for it to be generated again.
 
 Audio mastering is enabled by default. It applies speech-band filtering, compression, loudness normalization, and limiting. Keep it enabled unless a supplied voice track is already mastered. Kokoro v1.0 is the primary engine, with the US English male voice `am_michael` and the full-precision model; `kokoroVoice`, `kokoroPrecision` (`fp32`, `fp16`, `int8`), and `kokoroLang` change them. Piper is the second engine: use `engine: "piper"` with `piperVoice: "en_US-ryan-medium"` when the user asks for Piper or Kokoro is unavailable. Review the selected voice model card before client delivery.
 
@@ -111,7 +153,7 @@ Engine failures stop by default; a voice change requires an explicit `fallbackEn
 Run the structural verifier before synthesis:
 
 ```bash
-DEMO_BASE_URL=<url> node ~/.demo_video/scripts/verify-steps.mjs demo/<name>.recording.json
+node "$HOME/.demo_video/scripts/verify-steps.mjs" demo/<name>.recording.json --base-url <url>
 ```
 
 Add root `evidence` entries for DOM state and set `quality.requireEvidence: true` when proof is required. Add `quality.visualEvidence` for final-frame OCR or reference-image comparison. The compiler refuses missing, stale, or failed evidence.
@@ -121,14 +163,14 @@ Add `quality.semanticEvidence` only when a storyboard claim requires interpretat
 Render a narrated video:
 
 ```bash
-DEMO_BASE_URL=<url> node ~/.demo_video/scripts/generate-narration.mjs demo/<name>.recording.json
-DEMO_BASE_URL=<url> node ~/.demo_video/scripts/compile-video.mjs demo/<name>.recording.json
+node "$HOME/.demo_video/scripts/generate-narration.mjs" demo/<name>.recording.json --base-url <url>
+node "$HOME/.demo_video/scripts/compile-video.mjs" demo/<name>.recording.json --base-url <url>
 ```
 
 Render a silent walkthrough with the same owned adapter:
 
 ```bash
-DEMO_BASE_URL=<url> node ~/.demo_video/scripts/record-video.mjs demo/<name>.recording.json demo/output
+node "$HOME/.demo_video/scripts/record-video.mjs" demo/<name>.recording.json demo/output --base-url <url>
 ```
 
 The compiler checks narration freshness, trims startup loading, rejects long blank intervals, and refuses a capture whose cursor, frame, or speed post-processing failed. The browser starter selects `libx264`; existing definitions can still request automatic hardware selection.
@@ -136,31 +178,32 @@ The compiler checks narration freshness, trims startup loading, rejects long bla
 Check the narration with speech recognition before delivery. The verifier transcribes every clip with faster-whisper `large-v3-turbo`, compares the words with the captions, and lists words such as "read", "record", and "live" with their phonemes so tense and stress can be reviewed. With the final video it also checks the whole soundtrack in order and each caption's start:
 
 ```bash
-node ~/.demo_video/scripts/verify-narration.mjs demo/<name>.recording.json
-node ~/.demo_video/scripts/verify-narration.mjs demo/<name>__part1.recording.json demo/<name>__part2.recording.json \
-  --video demo/output/<name>.mp4 --srt demo/output/<name>.srt
+node "$HOME/.demo_video/scripts/verify-narration.mjs" demo/<name>.recording.json
+node "$HOME/.demo_video/scripts/verify-narration.mjs" demo/<name>__part1.recording.json demo/<name>__part2.recording.json --video demo/output/<name>.mp4 --srt demo/output/<name>.srt
 ```
 
 Fix every reported difference in the pronunciation dictionary or `spokenNarration`, synthesize again, and rerun the check. Add `narrationConfig.asrEquivalents` only for spellings the recognizer writes differently from the caption, such as `{ "limited-use": "Limited Use" }`.
+
+## Change an existing video
+
+- **One line:** edit `narration` in the definition, generate the narration again (unchanged lines come from the cache), then compile. When the new line fits its scene, `compile-video.mjs <definition> --reuse-video <verified silent capture>` keeps the recorded picture. Generate the captions again and check the narration.
+- **Another voice:** set the voice in this definition's `narrationConfig` (`"engine": "kokoro", "kokoroVoice": "af_heart"`), or use `config set voice` for every video without its own, then narrate and compile again.
+- **Another language:** copy the definition to a new name, translate each `narration`, `chapter`, title, and headline, and choose a voice of that language (`voices --language spanish`). Built-in readings of addresses and symbols are English, so write them as they are spoken in `spokenNarration`. Have a fluent speaker review the text; `verify-narration.mjs` then listens in the voice's language.
 
 ## Merge, captions, and timing
 
 Merge compatible internal parts without re-encoding:
 
 ```bash
-node ~/.demo_video/scripts/merge-videos.mjs demo/output/<name>.mp4 \
-  demo/output/<name>__part1.mp4 demo/output/<name>__part2.mp4
+node "$HOME/.demo_video/scripts/merge-videos.mjs" demo/output/<name>.mp4 demo/output/<name>__part1.mp4 demo/output/<name>__part2.mp4
 ```
 
 Generate captions from measured narration timing. With Kokoro, the cues come from the narration's own word timings and need no alignment. For other engines, pass the generated file as the approved source when aligning to speech so the captions keep the script's domain, product, and abbreviation spellings; alignment also writes the word timings that word-highlight captions use.
 
 ```bash
-node ~/.demo_video/scripts/generate-subtitles.mjs demo/output/<name>.srt \
-  demo/<name>__part1.recording.json demo/<name>__part2.recording.json
+node "$HOME/.demo_video/scripts/generate-subtitles.mjs" demo/output/<name>.srt demo/<name>__part1.recording.json demo/<name>__part2.recording.json
 
-node ~/.demo_video/scripts/align-subtitles.mjs \
-  demo/output/<name>.mp4 demo/output/<name>-aligned.srt \
-  --source-srt demo/output/<name>.srt --model tiny.en
+node "$HOME/.demo_video/scripts/align-subtitles.mjs" demo/output/<name>.mp4 demo/output/<name>-aligned.srt --source-srt demo/output/<name>.srt --model tiny.en
 ```
 
 Review the exported SRT against the approved script and the final audio. Check that captions use canonical spellings, appear when spoken, use short phrase-level cues, and occupy no more than two lines. Use `reflow-subtitles.mjs` only when speech alignment is unavailable.
@@ -168,7 +211,7 @@ Review the exported SRT against the approved script and the final audio. Check t
 Export the clean video, burned version, ASS captions, and SRT together. Delivery also sets platform loudness (`loudness: "youtube"` is -14 LUFS), mixes a ducked music bed, adds intro and outro cards, writes chapters and a thumbnail, and fits a 16:9 master into 9:16 or 1:1; `preset` sets these per platform:
 
 ```bash
-node ~/.demo_video/scripts/deliver-video.mjs demo/delivery.json
+node "$HOME/.demo_video/scripts/deliver-video.mjs" demo/delivery.json
 ```
 
 The [delivery reference](references/delivery.md) provides the configuration. One source-time edit map keeps all variants synchronized after cuts and speed changes. Use a fresh output prefix for each revision.
@@ -176,18 +219,13 @@ The [delivery reference](references/delivery.md) provides the configuration. One
 Compact silent gaps without speeding narration:
 
 ```bash
-node ~/.demo_video/scripts/compact-silence.mjs \
-  demo/output/<name>.mp4 demo/output/<name>.srt \
-  demo/output/<name>-compact.mp4 demo/output/<name>-compact.srt \
-  --silence-speed 4 --minimum-gap-ms 500
+node "$HOME/.demo_video/scripts/compact-silence.mjs" demo/output/<name>.mp4 demo/output/<name>.srt demo/output/<name>-compact.mp4 demo/output/<name>-compact.srt --silence-speed 4 --minimum-gap-ms 500
 ```
 
 Run pacing analysis once on the final merged video and final SRT. It samples one small frame per second and does not re-encode the video:
 
 ```bash
-node ~/.demo_video/scripts/analyze-pacing.mjs \
-  demo/output/<name>.mp4 demo/output/<name>.srt \
-  demo/output/<name>-pacing.json
+node "$HOME/.demo_video/scripts/analyze-pacing.mjs" demo/output/<name>.mp4 demo/output/<name>.srt demo/output/<name>-pacing.json
 ```
 
 Review long silent holds, rushed captions, repeated screens, rapid cuts, and cuts that land mid-sentence. Keep pacing analysis out of intermediate renders unless `quality.pacingAnalysis: true` is explicitly useful.
@@ -199,8 +237,7 @@ Apply several overlays in one full encode with `patch-video.mjs`.
 For a short correction in a long H.264 video, use GOP-window patching. It stream-copies unaffected keyframe intervals and encodes only the repair windows:
 
 ```bash
-node ~/.demo_video/scripts/patch-video-gop.mjs \
-  demo/output/<name>.mp4 patches.json demo/output/<name>-patched.mp4 auto
+node "$HOME/.demo_video/scripts/patch-video-gop.mjs" demo/output/<name>.mp4 patches.json demo/output/<name>-patched.mp4 auto
 ```
 
 Use the full-pass patcher for non-H.264 input, corrections spanning most of the timeline, or output that must be codec-normalized.
@@ -217,13 +254,14 @@ Before delivery:
 6. Probe the final MP4 for H.264 video, AAC audio, and matching stream durations.
 7. Run `verify-video.mjs` and inspect representative frames, including submission results and error-toast regions. It fails on single-frame flashes and lists frames that jump away and return; review each one, or pass `--strict` to fail on them.
 8. Keep the video within any length the user set; speed up dead time at whole-number rates rather than fractional ones.
-9. Run `doctor.mjs` on the delivery host when the video depends on native capture, hardware encoding, or optional local models.
+9. Run `studio.mjs status` on the delivery host when the video depends on native capture, hardware encoding, or optional local models.
 
 When changing this skill, run:
 
 ```bash
-node ~/.demo_video/scripts/self-test.mjs --with-ocr
-node ~/.demo_video/scripts/release-test.mjs
+node <skill-dir>/scripts/studio-test.mjs
+node "$HOME/.demo_video/scripts/self-test.mjs" --with-ocr
+node "$HOME/.demo_video/scripts/release-test.mjs"
 ```
 
-The self-test covers the owned recorder with the human cursor and sharp capture, the linear cursor limit, human path planning, conditional and response-bound actions, cached voice selection, narration pronunciation and spoken overrides, the narration comparison rule, audio mastering, pacing analysis, encoder selection, GOP patching, OCR evidence, and a mocked semantic endpoint. Add `--with-asr` to test pronunciation scoring when the tiny faster-whisper model is already cached. The release test covers delivery (presets, caption styles, word timings, cards, music, chapters, loudness, reframing, and thumbnails) and uses TinyTTS; add `--with-kokoro` or `--with-piper` to run its narration checks with that engine. The bundled CI workflow runs the core suite on Windows, macOS, and Linux.
+`studio-test.mjs` covers setup planning, defaults, voices, the cloning steps, and the installer, without a network. The self-test covers the owned recorder with the human cursor and sharp capture, the linear cursor limit, human path planning, conditional and response-bound actions, cached voice selection, narration pronunciation and spoken overrides, the narration comparison rule, audio mastering, pacing analysis, encoder selection, GOP patching, OCR evidence, and a mocked semantic endpoint. Add `--with-asr` to test pronunciation scoring when the tiny faster-whisper model is already cached. The release test covers delivery (presets, caption styles, word timings, cards, music, chapters, loudness, reframing, and thumbnails) and uses TinyTTS; add `--with-kokoro` or `--with-piper` to run its narration checks with that engine. The bundled CI workflow runs the core suite on Windows, macOS, and Linux.

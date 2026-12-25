@@ -4,13 +4,15 @@ import { execFileSync } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 import { browsersDir, demoVideoHome } from './lib/npm-env.mjs';
 import { selectEncoder } from './lib/encoder.mjs';
+import { takeBaseUrl } from './lib/base-url.mjs';
 
 process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH ?? browsersDir(demoVideoHome());
 const { recordDefinition } = await import('./lib/recorder-adapter.mjs');
 
+takeBaseUrl();
 const [definitionPath, outputDir = './demo/output'] = process.argv.slice(2);
 if (!definitionPath) {
-  console.error('Usage: node record-video.mjs <recording.json> [output-directory]');
+  console.error('Usage: node record-video.mjs <recording.json> [output-directory] [--base-url <url>]');
   process.exit(1);
 }
 

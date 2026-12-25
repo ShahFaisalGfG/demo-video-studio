@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { downloadVerified } from './download.mjs';
 import { demoVideoHome } from './npm-env.mjs';
-import { ensureVenv } from './python-venv.mjs';
+import { MAX_VOICE_PYTHON_MINOR, ensureVenv } from './python-venv.mjs';
 
 const RELEASE = 'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1';
 export const KOKORO_MODELS = {
@@ -25,7 +25,7 @@ export const KOKORO_MODELS = {
   int8: { file: 'kokoro-v1.0.int8.onnx', bytes: 114119327,
     sha256: 'ae315a79b623f244700e4afb9246c46a26066782e049ba174bf3ba433970ee9c' },
 };
-const VOICES = { file: 'voices-v1.0.bin', bytes: 28214398,
+export const KOKORO_VOICE_FILE = { file: 'voices-v1.0.bin', bytes: 28214398,
   sha256: 'bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d' };
 const LANGUAGES = { a: 'en-us', b: 'en-gb', e: 'es', f: 'fr-fr', h: 'hi', i: 'it', p: 'pt-br', j: 'ja', z: 'cmn' };
 export const KOKORO_SPEC = {
@@ -34,7 +34,18 @@ export const KOKORO_SPEC = {
   // Word timings need create_timed, added in kokoro-onnx 0.6.0; an older install is upgraded in place.
   check: "assert hasattr(kokoro_onnx.Kokoro, 'create_timed')",
   purpose: 'Kokoro narration',
+  maxMinor: MAX_VOICE_PYTHON_MINOR,
 };
+
+/** The 54 voices in voices-v1.0.bin. The first letter is the language (see LANGUAGES), the second f or m. */
+export const KOKORO_VOICES = [
+  'af_alloy', 'af_aoede', 'af_bella', 'af_heart', 'af_jessica', 'af_kore', 'af_nicole', 'af_nova', 'af_river',
+  'af_sarah', 'af_sky', 'am_adam', 'am_echo', 'am_eric', 'am_fenrir', 'am_liam', 'am_michael', 'am_onyx', 'am_puck',
+  'am_santa', 'bf_alice', 'bf_emma', 'bf_isabella', 'bf_lily', 'bm_daniel', 'bm_fable', 'bm_george', 'bm_lewis',
+  'ef_dora', 'em_alex', 'em_santa', 'ff_siwis', 'hf_alpha', 'hf_beta', 'hm_omega', 'hm_psi', 'if_sara', 'im_nicola',
+  'jf_alpha', 'jf_gongitsune', 'jf_nezumi', 'jf_tebukuro', 'jm_kumo', 'pf_dora', 'pm_alex', 'pm_santa', 'zf_xiaobei',
+  'zf_xiaoni', 'zf_xiaoxiao', 'zf_xiaoyi', 'zm_yunjian', 'zm_yunxi', 'zm_yunxia', 'zm_yunyang',
+];
 
 const DOWNLOAD_IDLE_MS = 60_000;
 
@@ -67,7 +78,7 @@ export function kokoroModelAsset(cfg = {}) {
 
 /** Report whether the pinned model and voice files are present, without downloading them. */
 export function kokoroModelsPresent(cfg = {}) {
-  return [kokoroModelAsset(cfg), VOICES].every((asset) => {
+  return [kokoroModelAsset(cfg), KOKORO_VOICE_FILE].every((asset) => {
     const file = path.join(kokoroModelDir(), asset.file);
     return fs.existsSync(file) && fs.statSync(file).size === asset.bytes;
   });
@@ -99,7 +110,7 @@ export async function ensureKokoroEnv(cfg = {}) {
     if (!fs.existsSync(file)) throw new Error(`Kokoro file not found: ${file}`);
   }
   const model = cfg.kokoroModel ? path.resolve(cfg.kokoroModel) : await download(asset, kokoroModelDir());
-  const voices = cfg.kokoroVoices ? path.resolve(cfg.kokoroVoices) : await download(VOICES, kokoroModelDir());
+  const voices = cfg.kokoroVoices ? path.resolve(cfg.kokoroVoices) : await download(KOKORO_VOICE_FILE, kokoroModelDir());
   const result = { python, model, voices };
   prepared.set(key, result);
   return result;
@@ -108,5 +119,5 @@ export async function ensureKokoroEnv(cfg = {}) {
 /** Cache identity for a configuration without starting Python or downloading anything. */
 export function kokoroIdentity(cfg = {}) {
   const local = (file, pinned) => (!file ? pinned : fs.existsSync(file) ? explicitIdentity(file) : path.resolve(file));
-  return `${local(cfg.kokoroModel, kokoroModelAsset(cfg).sha256)}|${local(cfg.kokoroVoices, VOICES.sha256)}`;
+  return `${local(cfg.kokoroModel, kokoroModelAsset(cfg).sha256)}|${local(cfg.kokoroVoices, KOKORO_VOICE_FILE.sha256)}`;
 }

@@ -114,7 +114,9 @@ function invokedDirectly() {
   }
 }
 
-if (invokedDirectly()) {
+if (invokedDirectly() && process.argv.includes('--help')) {
+  console.log(`Usage: node update-skill.mjs\nReplaces every installed copy of ${SKILL_ID} with the latest signed release. Earlier copies are kept in ~/.demo_video/backups.`);
+} else if (invokedDirectly()) {
   try {
     const { version, updated } = await updateSkill();
     if (!updated.length) {

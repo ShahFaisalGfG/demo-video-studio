@@ -5,6 +5,7 @@ import io
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 from faster_whisper import WhisperModel
@@ -15,12 +16,15 @@ NUMBERS = dict(enumerate(["zero", "one", "two", "three", "four", "five", "six", 
 LOW_CONFIDENCE = 0.5
 
 
-def tokens(text: str) -> list[str]:
-    """Lower-case words with symbols spoken, apostrophes joined, and small numbers spelled out."""
-    text = text.lower().replace("’", "'").replace("@", " at ").replace("&", " and ").replace("%", " percent ")
+def tokens(text: str, language: str = "en") -> list[str]:
+    """Lower-case words without accents and with apostrophes joined; English also gets symbols and small numbers as words."""
+    text = text.lower().replace("’", "'")
+    if language == "en":
+        text = text.replace("@", " at ").replace("&", " and ").replace("%", " percent ")
+    text = "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.category(char).startswith("M"))
     text = re.sub(r"(\w)'(\w)", r"\1\2", text)
-    return [NUMBERS[int(word)] if word.isdigit() and int(word) <= 20 else word
-            for word in re.findall(r"[a-z0-9]+", text)]
+    return [NUMBERS[int(word)] if language == "en" and word.isdecimal() and int(word) <= 20 else word
+            for word in re.findall(r"[^\W_]+", text)]
 
 
 def letters(words: list[str]) -> str:
@@ -63,14 +67,14 @@ def differences(written: list[str], spoken: list[str], heard: list[str], pairs: 
             if any(overlaps(item["span"], other["span"]) for other in against_spoken)]
 
 
-def known_pairs(equivalents: dict) -> set[tuple[str, str]]:
+def known_pairs(equivalents: dict, language: str) -> set[tuple[str, str]]:
     """Configured recognizer spellings, as (written, heard) joined-letter pairs."""
-    return {(letters(tokens(written)), letters(tokens(heard))) for heard, written in equivalents.items()}
+    return {(letters(tokens(written, language)), letters(tokens(heard, language))) for heard, written in equivalents.items()}
 
 
-def transcribe(model: WhisperModel, audio: str, vad: bool) -> list:
+def transcribe(model: WhisperModel, audio: str, language: str, vad: bool) -> list:
     """Recognized words with timestamps and confidence."""
-    segments, _ = model.transcribe(audio, language="en", word_timestamps=True, beam_size=5,
+    segments, _ = model.transcribe(audio, language=language, word_timestamps=True, beam_size=5,
                                    condition_on_previous_text=False, vad_filter=vad)
     return [word for segment in segments for word in segment.words]
 
@@ -80,13 +84,13 @@ def weak_words(heard: list) -> list[str]:
     return [f"{word.word.strip()} ({word.probability:.2f})" for word in heard if word.probability < LOW_CONFIDENCE]
 
 
-def check_clips(model: WhisperModel, clips: list[dict], pairs: set) -> list[dict]:
+def check_clips(model: WhisperModel, clips: list[dict], language: str, pairs: set) -> list[dict]:
     """Compare every clip's transcript with its caption text."""
     results = []
     for clip in clips:
-        heard = transcribe(model, clip["audio"], vad=False)
+        heard = transcribe(model, clip["audio"], language, vad=False)
         transcript = "".join(word.word for word in heard).strip()
-        found = differences(tokens(clip["text"]), tokens(clip["spoken"]), tokens(transcript), pairs)
+        found = differences(tokens(clip["text"], language), tokens(clip["spoken"], language), tokens(transcript, language), pairs)
         results.append({"name": clip["name"], "text": clip["text"], "spoken": clip["spoken"], "heard": transcript,
                         "differences": found, "lowConfidence": weak_words(heard)})
         print(f"{'MATCH' if not found else 'DIFF '} {clip['name']}: {transcript}", flush=True)
@@ -95,20 +99,20 @@ def check_clips(model: WhisperModel, clips: list[dict], pairs: set) -> list[dict
     return results
 
 
-def check_soundtrack(model: WhisperModel, video: str, cues: list[dict], spoken: list[str], pairs: set,
+def check_soundtrack(model: WhisperModel, video: str, cues: list[dict], spoken: list[str], language: str, pairs: set,
                      max_offset: float) -> dict:
     """Compare the finished soundtrack with the script in order, and each cue's start with where it was heard."""
-    heard = transcribe(model, video, vad=True)
+    heard = transcribe(model, video, language, vad=True)
     expected, starts = [], []
     for cue in cues:
         starts.append((cue, len(expected)))
-        expected += tokens(cue["text"])
+        expected += tokens(cue["text"], language)
     heard_tokens, heard_times = [], []
     for word in heard:
-        parts = tokens(word.word)
+        parts = tokens(word.word, language)
         heard_tokens += parts
         heard_times += [word.start] * len(parts)
-    found = differences(expected, [word for line in spoken for word in tokens(line)], heard_tokens, pairs)
+    found = differences(expected, [word for line in spoken for word in tokens(line, language)], heard_tokens, pairs)
     mapping = {}
     for a, c, size in difflib.SequenceMatcher(None, expected, heard_tokens, autojunk=False).get_matching_blocks():
         mapping.update({a + k: c + k for k in range(size)})
@@ -144,11 +148,12 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     request = json.loads(Path(args.request).read_text(encoding="utf-8"))
     model = WhisperModel(request["model"], device="cpu", compute_type="int8")
-    pairs = known_pairs(request.get("equivalents", {}))
-    report = {"model": request["model"], "clips": check_clips(model, request["clips"], pairs)}
+    language = request.get("language", "en")
+    pairs = known_pairs(request.get("equivalents", {}), language)
+    report = {"model": request["model"], "clips": check_clips(model, request["clips"], language, pairs)}
     if request.get("video"):
         report["soundtrack"] = check_soundtrack(model, request["video"], request["cues"],
-                                                [clip["spoken"] for clip in request["clips"]], pairs,
+                                                [clip["spoken"] for clip in request["clips"]], language, pairs,
                                                 request.get("maxOffset", 1.0))
     Path(args.report).write_text(json.dumps(report, indent=2), encoding="utf-8")
 

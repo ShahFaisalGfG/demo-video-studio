@@ -8,7 +8,6 @@
 // Usage: node verify-narration.mjs <recording.json>... [--video final.mp4] [--srt final.srt]
 //   [--model large-v3-turbo] [--max-offset 1.0] [--report report.json] [--no-phonemes] [--report-only]
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -18,6 +17,8 @@ import { alignEnvironment, ensureAlignEnv } from './lib/align-venv.mjs';
 import { parseSrt } from './lib/captions.mjs';
 import { kokoroLanguage, kokoroVenvDir } from './lib/kokoro-env.mjs';
 import { venvPython, venvReady } from './lib/python-venv.mjs';
+import { narrationFingerprint, withUserDefaults } from './lib/user-config.mjs';
+import { narrationLanguage } from './lib/voices.mjs';
 
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const VALUE_OPTIONS = new Set(['--video', '--srt', '--model', '--max-offset', '--report']);
@@ -47,7 +48,7 @@ function loadClips(definitionPath, projectCache) {
   const manifestPath = path.join(projectCache, name, 'narration-manifest.json');
   if (!fs.existsSync(manifestPath)) throw new Error(`No narration for ${definitionPath}. Run generate-narration.mjs first.`);
   const { manifest, definitionHash } = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  if (definitionHash !== crypto.createHash('sha256').update(fs.readFileSync(definitionPath)).digest('hex')) {
+  if (definitionHash !== narrationFingerprint(definitionPath)) {
     throw new Error(`Narration for ${definitionPath} is stale. Run generate-narration.mjs again.`);
   }
   return manifest.filter((entry) => entry.narrated)
@@ -66,7 +67,9 @@ function verify(options) {
   const work = path.join(projectCache, 'narration-verification');
   fs.mkdirSync(work, { recursive: true });
   const definitions = options.definitions.map((file) => path.resolve(file));
-  const configs = definitions.map((file) => JSON.parse(fs.readFileSync(file, 'utf8')).narrationConfig ?? {});
+  const configs = definitions.map((file) => withUserDefaults(JSON.parse(fs.readFileSync(file, 'utf8')).narrationConfig ?? {}));
+  const languages = [...new Set(configs.map(narrationLanguage))];
+  if (languages.length > 1) throw new Error(`Check one language at a time; these definitions speak ${languages.join(' and ')}.`);
   const clips = definitions.flatMap((file) => loadClips(file, projectCache));
   const cues = options.srt
     ? parseSrt(fs.readFileSync(options.srt, 'utf8')).map((cue) => ({ text: cue.text, start: cue.start }))
@@ -76,7 +79,7 @@ function verify(options) {
     + `with ${options.model}; the first run downloads the model.`);
   const report = runPython(pythonBin, 'verify-narration.py', {
     path: path.join(work, 'request.json'),
-    data: { model: options.model, clips, video: options.video ? path.resolve(options.video) : null, cues,
+    data: { model: options.model, language: languages[0], clips, video: options.video ? path.resolve(options.video) : null, cues,
       maxOffset: options.maxOffset, equivalents: Object.assign({}, ...configs.map((cfg) => cfg.asrEquivalents ?? {})) },
   }, path.join(work, 'asr-report.json'), alignEnvironment());
   if (options.noPhonemes) report.phonemes = 'skipped';

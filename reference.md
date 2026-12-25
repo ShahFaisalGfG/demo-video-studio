@@ -3,8 +3,8 @@
 ## Prerequisites
 
 - Node.js ≥ 20 (required by `testreel`).
-- Python 3 (just the interpreter - `venv` and `pip` come with it), for Kokoro, Piper, alignment, narration verification, OCR, and native desktop automation. TinyTTS can be selected explicitly when Python is unavailable.
-- Everything else - npm packages, the Chromium browser, the Python venv, voice models - is installed automatically into `~/.demo_video` the first time `bootstrap.mjs` runs. Nothing to install by hand, and nothing touches the project.
+- Python 3.10 to 3.13 for Kokoro and voice cloning, up to 3.12 for OCR, and any 3.10 or newer for Piper, alignment, narration verification, and native desktop automation. With several versions installed, each feature picks one that fits. Only the interpreter is needed; on Debian and Ubuntu, add `python3-venv`. TinyTTS can be selected explicitly when Python is unavailable.
+- Everything else - npm packages, the Chromium browser, the Python venv, voice models - is installed automatically into `~/.demo_video` by `studio.mjs setup`, or on first use after `bootstrap.mjs`. Nothing to install by hand, and nothing touches the project.
 
 ## Isolated environment (`~/.demo_video`)
 
@@ -22,16 +22,20 @@ Nothing this skill needs - npm packages, the Chromium browser, the Python venv, 
 ├── .demovideo_ocr_venv/ - isolated OCR and perceptual-image environment
 ├── .demovideo_desktop_venv/ - isolated PyAutoGUI, OpenCV, and NumPy environment for desktop input and deglitching
 ├── scripts/ - this skill's pipeline scripts, kept in sync by bootstrap.mjs
+├── config.json - the user's own defaults, written by `studio.mjs config`; absent when every value is built in
+├── voices/<profile>/ - cloned voice profiles
+├── previews/ - voice samples from `studio.mjs voices preview`
+├── setup-test/, setup.log - the setup test video and the full output of the last setup
 ├── update-check.json - the result of the last daily update check, which doctor.mjs reports
 ├── backups/<host>/ - skill copies replaced by install-skill.mjs --force (destination-<hash>/ for a --destination folder), kept outside the skill folders agents load; update-skill.mjs keeps the newest per host
 └── cache/<project-hash>/<flow>/ - per-run intermediates (audio clips, resolved definitions, raw video before muxing)
 ```
 
 **`bootstrap.mjs`** (`scripts/lib/npm-env.mjs` does the actual work) keeps the npm/browser side in sync. Always run it via its original bundled location (`${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs`), never via the copy it creates at `~/.demo_video/scripts/bootstrap.mjs` - it locates its sibling files relative to its own path specifically so it can sync them forward, and it detects and safely no-ops if it's ever run from the already-synced location instead. Each run:
-- Always re-copies `scripts/` into `~/.demo_video/scripts/`, so a skill update is picked up on the very next run without any manual cache-clearing.
-- Only runs `npm install` if a required package is missing from `~/.demo_video/node_modules/` - cheap existence checks, not a version audit.
-- Only runs `npx playwright install chromium` if no `chromium-*` folder exists yet under `~/.demo_video/browsers/`.
-- At most once a day, downloads the latest `release-manifest.json` and its signature with a 5-second limit, and prints one line naming `scripts/update-skill.mjs` when a newer release verifies under a key in `scripts/lib/update-check.mjs`. It installs nothing; the agent runs the update only after the user agrees. Network failures stay silent, and `DEMO_VIDEO_NO_UPDATE_CHECK=1` skips the check.
+- Copies `scripts/` into `~/.demo_video/scripts/` when the two differ, so a skill update is picked up on the very next run without any manual cache-clearing.
+- Runs `npm install` when a required package is missing, or when a new skill version needs another version of one. It adds its packages to the existing `~/.demo_video/package.json` and keeps everything else in that file.
+- Only runs `npx playwright install chromium` after such an install, or if no `chromium-*` folder exists yet under `~/.demo_video/browsers/`.
+- At most once a day, downloads the latest `skill-manifest.json` and its signature with a 5-second limit, and prints one line naming `scripts/update-skill.mjs` when a newer release verifies under a key in `scripts/lib/update-check.mjs`. It installs nothing; the agent runs the update only after the user agrees. Network failures stay silent, and `DEMO_VIDEO_NO_UPDATE_CHECK=1` skips the check.
 
 **Browser discovery:** the bundled compiler sets `PLAYWRIGHT_BROWSERS_PATH` before dynamically importing browser modules. Custom scripts should set it before importing Playwright or testreel; changing it after import is too late.
 
@@ -39,15 +43,15 @@ Nothing this skill needs - npm packages, the Chromium browser, the Python venv, 
 
 ### Isolated Python environments
 
-`scripts/lib/python-venv.mjs` gives every feature environment the same lifecycle: it finds `python3` or `python`, creates the venv when it is missing, recreates it when its interpreter no longer starts, and installs the feature's packages when its import check fails. Kokoro, alignment, OCR, and desktop input use it directly.
+`scripts/lib/python-venv.mjs` gives every feature environment the same lifecycle: it finds a Python version the feature supports, creates the venv when it is missing, recreates it when its interpreter no longer starts, and installs the feature's packages when its import check fails. Kokoro, alignment, OCR, and desktop input use it directly.
 
 Kokoro model files come from the kokoro-onnx `model-files-v1.1` release, which exports the same v1.0 English model with a duration output, so every clip reports when each word is spoken. A file from the older release fails the size check and is downloaded again once. Each download streams to a `.partial` file, is checked against a pinned SHA-256 digest, and only then takes its final name in `~/.demo_video/.demovideo_voices/kokoro`. Place the files there yourself for offline or proxied hosts; a file with the expected size is used without downloading.
 
 | Precision | File | Size | Use |
 |---|---|---|---|
 | `fp32` (default) | `kokoro-v1.0.onnx` | 326 MB | Cleanest voice |
-| `fp16` | `kokoro-v1.0.fp16.onnx` | 177 MB | Near-identical voice at half the size |
-| `int8` | `kokoro-v1.0.int8.onnx` | 92 MB | Fastest; slight quality loss |
+| `fp16` | `kokoro-v1.0.fp16.onnx` | 164 MB | Near-identical voice at half the size |
+| `int8` | `kokoro-v1.0.int8.onnx` | 114 MB | Fastest; slight quality loss |
 
 Every precision also needs `voices-v1.0.bin` (28 MB). One worker process loads the model once and serves every clip of a narration batch over JSON lines (`scripts/kokoro-worker.py`).
 
@@ -64,7 +68,7 @@ Piper specifically also gets its own self-healing lifecycle (`scripts/lib/piper-
 
 This has been verified against a live environment, including deliberately deleting the `piper` binary to confirm the corruption path rebuilds correctly, and deliberately installing an old version to confirm the update path upgrades in place rather than doing a full (slower) rebuild.
 
-If `python3` isn't on `PATH`, `piper-venv.mjs` also tries plain `python` before giving up (some Windows setups only expose the latter).
+The interpreter search tries `python3`, `python`, and then versioned interpreters (`py -3.12` on Windows, `python3.12` elsewhere), and skips versions the feature does not support.
 
 ## Architecture
 
@@ -269,7 +273,7 @@ Encoder selection probes the hardware instead of trusting ffmpeg's encoder list.
 
 Set `quality.cacheVisualCapture: true` to opt into visual caching. The cache key excludes narration text and narration configuration but includes resolved step timing, selectors, layout, and actions. A capture is stored only after blank/loading QA passes. This makes voice or mux iterations fast without re-running browser mutations.
 
-`narrationConfig` (custom field, read by `generate-narration.mjs`):
+`narrationConfig` (custom field, read by `generate-narration.mjs`). A value here wins over the user's own default (`studio.mjs config`), which wins over the built-in default in this table:
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -306,6 +310,12 @@ Set `quality.cacheVisualCapture: true` to opt into visual caching. The cache key
 | `voiceSelection.sampleWords` | `42` | Maximum derived calibration length when `sampleText` is omitted |
 | `voiceSelection.asrModel` | `"tiny.en"` | Faster-whisper model used for short pronunciation scoring |
 | `asrEquivalents` | `{}` | Recognizer spellings accepted as the caption's words by `verify-narration.mjs`, as `{ "heard": "written" }` |
+
+### User defaults
+
+`studio.mjs config set <setting> <value>` saves a default in `~/.demo_video/config.json` after checking it. These settings are offered: `engine`, `kokoroVoice`, `kokoroPrecision`, `piperVoice`, `speaker`, `cloneVoice`, `cloneModel`, `cloneDevice`, `cloneLanguage`, `fallbackEngine`, `speed`, `bufferMs`, `strictNarration`, `maxSentenceWords`, and `audioMastering`. `config set voice <name>` sets the engine and its voice together. The other fields belong to one video or one computer (pronunciations, silences, local model files, voice candidates, `kokoroLang`, `piperSpeaker`), so they stay in the definition.
+
+A definition that chooses a voice keeps it. One that names a Kokoro voice, model, or language, or lists two or more `voiceCandidates`, without an `engine` keeps the built-in engine, and one that names a `cloneVoice` ignores the default cloning engine and language. The narration manifest records a fingerprint of the definition and of the defaults that apply to it, so changing a default that a video uses makes its narration stale, and changing one it overrides does not.
 
 Run `generate-narration.mjs <definition> --review` to inspect the complete prepared script before synthesis. It prints each narrated step's caption (`displayText`), spoken text (`spokenText`), `warnings`, and `captionChanges`. Correct wording in the definition, then run synthesis. Keep common domains and email addresses in standard written form in captions. The speech renderer reads their separators aloud. Spoken addresses such as "google dot com" become `google.com` in captions, and `captionChanges` lists each one. Phrases that start with a determiner ("the dot com boom") or end in "dot in" or "dot us" keep their words; write "dot-com" for the word anywhere else. Write the complete email address with its domain suffix to give the renderer an unambiguous address. A full-address entry in `pronunciations` overrides its automatic speech reading.
 
@@ -418,12 +428,12 @@ The adapter enforces one matched element by default, scrolls selector actions in
 Run the disposable self-test after editing scripts:
 
 ```bash
-node ~/.demo_video/scripts/self-test.mjs --with-ocr
+node "$HOME/.demo_video/scripts/self-test.mjs" --with-ocr
 ```
 
 It exercises the owned adapter, state assertions, conditional actions, pronunciation processing, automatic encoder probing, H.264 GOP patching, and OCR evidence without touching a target project. `.github/workflows/ci.yml` runs the main suite on Windows, macOS, and Linux and runs the OCR gate on Windows. Hardware availability differs across hosted runners, so `auto` must pass by selecting a working hardware encoder or its tested `libx264` fallback.
 
-`${VAR}` substitution works in any string value (testreel resolves these at load time), so `"url": "${DEMO_BASE_URL}"` works across dev/CI/staging without editing the file.
+`${VAR}` substitution works in any string value (testreel resolves these at load time), so `"url": "${DEMO_BASE_URL}"` works across dev/CI/staging without editing the file. Pass the address with `--base-url <url>` to `verify-steps.mjs`, `generate-narration.mjs`, `compile-video.mjs`, or `record-video.mjs`, or set the variable in the environment; the option wins.
 
 ## Voice engine choice
 
@@ -464,7 +474,7 @@ For narration in the user's own voice, `engine: "clone"` speaks with a voice pro
  - Roles that have **no native HTML equivalent** - `combobox`, `option`, `tab`, `dialog`, `listbox`, `menuitem` - are always set explicitly by component libraries (Radix, Headless UI, etc.) because there's no tag semantics to infer from, so `[role="X"]:has-text("...")` is reliable for those and is a legitimate way to sidestep an unrelated accessibility-tree flakiness issue (see below) if one shows up specifically on those roles.
  - **Diagnostic:** if a `role=X[name="..."]` (or plain tag) selector times out on an element you can otherwise confirm exists via a raw `.count()`/`.isVisible()` check, don't just raise the timeout - first check with `page.locator('[role="X"]').count()` whether the attribute is even present in the DOM for that element; if it's 0 while `page.locator('TAG:has-text(...)').count()` is 1, this is the implicit-role mismatch above, not app flakiness, and no amount of waiting fixes it.
 - **Assert enabled state before important submissions.** Playwright normally waits for actionability, but an explicit `{ "action": "assert", "kind": "enabled" }` documents the expected gate and produces a clearer failure than a click timeout. Follow submission with `clickResponse` and a visible result assertion.
- - **Fix/diagnostic:** for any step that submits a form, don't trust the click alone - confirm the *result* (record count change via the API, or the dialog closing) as the live success signal, exactly as SKILL.md Step 7 already prescribes for the create/submit collision case. If a submit is suspected of silently no-op'ing, a quick standalone Playwright check (`await submitButton.isDisabled()`) right before the click step in the sequence will confirm it in seconds - if it's `true`, work backward through the form's fields to find which one didn't register (often the same empty-dropdown-from-missing-data cause).
+ - **Fix/diagnostic:** for any step that submits a form, don't trust the click alone - confirm the *result* (record count change via the API, or the dialog closing) as the live success signal, as the final quality gate in SKILL.md requires. If a submit is suspected of silently no-op'ing, a quick standalone Playwright check (`await submitButton.isDisabled()`) right before the click step in the sequence will confirm it in seconds - if it's `true`, work backward through the form's fields to find which one didn't register (often the same empty-dropdown-from-missing-data cause).
  - **A specific, easy-to-miss cause of exactly this:** `:nth-match([role="option"], 1)` on a `<Select>` can resolve to the placeholder item itself (a live, rendered - but disabled or non-selectable - "Select an initiative..." entry occupying index 1) rather than the first live choice, if the component renders the placeholder as an actual option element instead of purely as `SelectValue` display text. Observed: this silently "selected" the placeholder on every run, leaving the field empty and the submit button permanently disabled, with the dry run and every timeout increase powerless to catch it since the click itself always succeeded. Verify what index 1 resolves to with `.allInnerTexts()` in a standalone probe before trusting an nth-match index in a live recording - don't assume the first `[role="option"]` is the first live value.
 - **Separately, a genuine app-level bug can make a *successful* click's resulting state update silently fail to commit** (a tab's `aria-selected` never flips, a refetch never fires, a modal never opens) even with a selector that's provably correct (verified via `.count()`/`.isVisible()` returning the expected element, and the click itself not throwing). This has been seen isolated to specific pages/components rather than app-wide. No selector fix helps this - verify it's live by testing the exact same interaction with a plain, from-scratch Playwright script outside testreel/this pipeline; if it reproduces there too, treat it as a live app bug to flag to the project owner, and drop the interaction from the recording (narrate over it) rather than depending on it.
  - **The decisive diagnostic is a `pageerror` listener**, not more selector checks: `page.on('pageerror', ...)` in a plain Playwright probe, then click the suspect trigger and see whether a JavaScript error fires. A confirmed live example: clicking certain dialog triggers threw `Cannot assign to read only property 'pendingLanes' of object '#<FiberRootNode>'` (a React-internals crash - something freezing React fiber objects), so the dialog never mounted; every downstream step then "timed out" in a way that looked exactly like slow rendering or selector bugs. Ten minutes with a pageerror probe settles what hours of timeout tuning cannot: if the app crashes on the interaction, no recorder setting will ever fix it - drop the interaction, narrate over the visible UI truthfully (describe what the buttons do without clicking them), and report the error signature to the project owner.
@@ -479,7 +489,7 @@ For narration in the user's own voice, `engine: "clone"` speaks with a voice pro
 - **A long single recording session can progressively degrade, causing late-sequence steps to fail their pre-check regardless of which selector or component is involved.** Confirmed on a ~50-step, ~4-minute single-session recording: steps in roughly the first two-thirds succeeded reliably, then multiple *unrelated* steps in the tail (a dialog trigger, a combobox, a plain text input, a "Close" button - nothing they had in common structurally) all started failing their `waitFor({state:'visible'})` pre-check, and raising the per-step `timeout` from 5000ms to 8000ms did not help - the failures were just as consistent, only shifted later in wall-clock time. That pattern (worse with a longer timeout, not better; unrelated components affected together; failures cluster late rather than being scattered throughout) points to the environment degrading, not a selector or component defect. Don't chase this with ever-larger timeouts once you see the "worse with a longer timeout" signature - it doesn't converge. Two distinct sources, which compound:
  1. **The recording session itself** - testreel's screen-capture and cursor-compositing overhead accumulates within one long continuous browser session. **Fix: split the flow into multiple shorter recordings** (one per tab/section), each starting its own fresh session via `setup`, and merge them back into one deliverable (see the `__partN`/`merge-videos.mjs` workflow). A recording under ~20-25 steps / ~2 minutes has not shown this pattern.
  2. **The dev server across many render sessions** - after dozens of renders against one `next dev`-style process, its hot-reload state degrades and interactions that rendered fine in the morning start silently failing in the afternoon, *even in fresh short recordings*. The telltale: a split part that should be immune still fails, or a standalone Playwright probe of the "broken" component works one hour and fails the next. **Fix: restart the dev server before each large batch** (and prefer a production build outright - see SKILL.md Step 1).
-- **A create/submit flow's collision risk is covered in SKILL.md Step 5 (dry-run self-collision, voice-pair self-collision, dependency-chain cleanup ordering, duplicate-name ambiguity) - the one thing worth adding here is why "does the record exist" is the wrong check.** The submit *click* succeeds (the selector resolved; the button was clicked) even when the app rejected it, so there's no `step N failed` line, no drift anomaly, exit 0 - the only traces are a red toast *in the video frames* and a record count that didn't move. A record's mere existence proves nothing (the dry run may have created it while the actual render collided and failed) - compare counts before and after the render, or check a per-run unique marker.
+- **A create/submit flow can collide with its own earlier runs (a dry run, a second voice version, or a leftover record with the same name), and "does the record exist" is the wrong check for it.** The submit *click* succeeds (the selector resolved; the button was clicked) even when the app rejected it, so there's no `step N failed` line, no drift anomaly, exit 0 - the only traces are a red toast *in the video frames* and a record count that didn't move. A record's mere existence proves nothing (the dry run may have created it while the actual render collided and failed) - compare counts before and after the render, or check a per-run unique marker.
  - **Verification that catches this:** tile the video's toast corner into one contact-sheet image and eyeball it - a red failure toast is unmissable even at thumbnail scale:
  ```bash
  ffmpeg -i demo/output/<name>.mp4 -vf "fps=1/3,crop=620:320:980:690,scale=200:-1,tile=10x10:padding=2" -frames:v 1 sheet.jpg
@@ -488,7 +498,7 @@ For narration in the user's own voice, `engine: "clone"` speaks with a voice pro
 - **When splitting a single-video request into `__partN` recordings, `merge-videos.mjs` joins the rendered parts back into one file losslessly.** testreel's setup runs in a separate, unrecorded browser context. The recording context still captures its own initial page navigation, so each part must pass the compiler's automatic leading-load trim; do not assume setup alone prevents blank openings.
  - **The merge itself is ffmpeg's concat demuxer in stream-copy mode** (`-f concat -c copy`, no re-encode). It requires identical video codec, resolution, and audio codec/sample-rate/channels. The helper uses the isolated `ffmpeg-static` and `ffprobe-static` binaries, so it does not depend on system PATH. It probes every part before merging and runs blank/loading QA on the merged result.
  - **The merge is a hard cut between parts, not a crossfade** - acceptable for a tab-to-tab or section-to-section transition (which reads like a natural scene cut), but write each part's opening narration line as a continuation of the whole module, not a fresh re-introduction (avoid every part starting with its own "This is the X module..." - that reads fine as a standalone clip but redundant/jarring once several are spliced back-to-back).
- - This is for the *single-deliverable-via-internal-split* case only (SKILL.md Step 4/6). Don't run materially separate deliverable videos (the `<name>a_`/`<name>b_` case, e.g. when the user explicitly asked for a split) through this - those are supposed to stay as separate files.
+ - This is for the *single-deliverable-via-internal-split* case only (the `__partN` recordings in SKILL.md). Don't run materially separate deliverable videos (the `<name>a_`/`<name>b_` case, e.g. when the user explicitly asked for a split) through this - those are supposed to stay as separate files.
  - ffmpeg's concat-demuxer stream copy can print `Non-monotonic DTS; ... changing to ...` at a part boundary - confirmed harmless in a live test merge (durations summed correctly, played back fine): each part's timestamps restart near zero, so the boundary between them is a tiny, auto-corrected discontinuity, not data loss. Only treat a merge as broken if `ffprobe`'s duration doesn't roughly match the sum of the parts' durations, or playback glitches, not solely because this line appeared.
 - **A "map/link/approve" flow between two systems (a third-party project mapped to an internal record, an external channel approved and tied to an internal category) can exhaust itself the exact same way a plain create-flow collides on a unique field - the resource pool is just external instead of a demo record.** Observed: an integration with exactly one linkable item available, mapped once by an earlier render, leaves the "select an item" dropdown with zero options for every subsequent render - no exception, no crash, just an empty combobox, which then reads exactly like a component-rendering-nothing app bug or a stuck sync unless you check the underlying resource's mapped/approved state directly (`GET` the item list and look for an `is_mapped`/`is_approved`-style flag) rather than assuming the UI itself is broken. Same fix as the demo-record case: a dedicated cleanup script that clears the mapping/approval via the app's live API before every render (both voices).
  - **But verify what the "clear" API call does before wiring it into automatic cleanup - deleting a mapping isn't guaranteed to be inert.** Observed and reported by the project owner, not found through technical diagnosis: calling the unmap/delete endpoint for a third-party integration's link, twice in the same session, was followed moments later by the entire integration showing "disconnected" and requiring the user to manually reconnect it - a live backend bug where un-mapping cascades into invalidating the connection itself. Once this pattern repeats twice with the same trigger, stop treating it as coincidence: remove the automated call, tell the user plainly what you now believe is causing it, and let them decide whether to keep reconnecting for one more attempt or route around the interaction entirely (view-only content, as done elsewhere for confirmed-unreliable interactions). This is also a general caution for *any* cleanup script that deletes something with a foreign-key or third-party-sync relationship: confirm its actual blast radius (does deleting X only remove X, or does something downstream react to X's removal?) rather than assuming a DELETE call is scoped to exactly what its name implies.

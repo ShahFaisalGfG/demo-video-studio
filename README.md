@@ -24,31 +24,121 @@ Demo Video Studio (skill name `demo-video-studio`, formerly `demo-video`) is a *
 
 - [Demo Video Studio](#demo-video-studio)
   - [Table of Contents](#table-of-contents)
+  - [Set Up](#set-up)
+  - [Short Requests](#short-requests)
+  - [Ready-Made Prompts](#ready-made-prompts)
   - [Who Is This For?](#who-is-this-for)
   - [Why Demo Video Studio?](#why-demo-video-studio)
   - [Features](#features)
-  - [Download \& Install](#download--install)
+  - [Install by Hand](#install-by-hand)
     - [Supported agents](#supported-agents)
     - [Requirements](#requirements)
     - [Updates](#updates)
-  - [Quick Start](#quick-start)
+  - [How It Works](#how-it-works)
+  - [Your Defaults](#your-defaults)
   - [Platform Coverage](#platform-coverage)
   - [Application Coverage](#application-coverage)
   - [Local Models](#local-models)
   - [Security](#security)
-  - [Development \& Tests](#development--tests)
-  - [Versioning \& Releases](#versioning--releases)
-    - [Update signing key](#update-signing-key)
-    - [Publishing a release](#publishing-a-release)
   - [Contributing](#contributing)
   - [Changelog](#changelog)
-    - [v1.7.1 - December 2026 *(current)*](#v171---december-2026-current)
+    - [v1.8.0 - December 2026 *(current)*](#v180---december-2026-current)
+    - [v1.7.1 - December 2026](#v171---december-2026)
     - [v1.7.0 - December 2026](#v170---december-2026)
     - [v1.6.1 - November 2026](#v161---november-2026)
     - [v1.6.0 - November 2026](#v160---november-2026)
     - [v1.5.0 - October 2026](#v150---october-2026)
   - [License \& Credits](#license--credits)
   - [Support the Project](#support-the-project)
+
+---
+
+## Set Up
+
+Paste this into Claude Code, Codex, Cursor, or another agent that can run commands on your computer:
+
+```text
+Install Demo Video Studio from https://github.com/ShahFaisalGfG/demo-video-studio and set it up:
+1. Clone the repository into a new temporary folder and run: node demo-video-studio/scripts/install-skill.mjs
+   If it says a copy is already installed, ask me before you run it again with --force.
+2. Open SKILL.md in the installed folder and follow its "Set up" section. Tell me what will be downloaded and how
+   large it is before you start.
+3. When setup finishes, show me the test video and suggest what I can ask for next.
+Do not install voice cloning. If Node.js or Python is missing, tell me how to install it.
+```
+
+Already installed the skill? Say **"set up demo-video-studio"**.
+
+Setup checks your computer, installs everything into `~/.demo_video`, and proves it with a narrated test video of about ten seconds. It needs [Node.js](https://nodejs.org/) 20 or newer and [Python](https://www.python.org/downloads/) 3.10 to 3.13, and about 2 GB of disk space, or 4 GB with narration checking. Voice cloning is a separate choice, and nothing for it downloads until you ask.
+
+---
+
+## Short Requests
+
+| Say | You get |
+| --- | --- |
+| "Set up demo-video-studio" | Everything installed and tested |
+| "Is Demo Video Studio ready?" | What is installed and what is missing |
+| "List the voices" or "List the Spanish voices" | Kokoro, Piper, TinyTTS, and your cloned voices |
+| "Let me hear af_heart" | A spoken sample |
+| "Use af_heart for my videos" | A new default voice |
+| "Show my video defaults" | Your voice, speed, and other settings |
+| "Clone my voice" | A guided recording, with your spoken consent |
+| "List my cloned voices" | The voices you made |
+
+---
+
+## Ready-Made Prompts
+
+Replace the words in capitals and paste. In Claude Code you can start with `/demo-video-studio`, and in Codex with `$demo-video-studio`.
+
+**Product demo**
+
+```text
+Make a 60-second product demo of FEATURE at http://localhost:3000 with Demo Video Studio. Show the problem, the steps, and the result. Give me a clean version and a captioned version.
+```
+
+**YouTube tutorial**
+
+```text
+Make a YouTube tutorial with Demo Video Studio that teaches beginners how to TASK on WEBSITE. Add chapters, captions, a thumbnail, and an intro card with the title "TITLE".
+```
+
+**Short, TikTok, or Reel**
+
+```text
+Make a vertical short under 45 seconds with Demo Video Studio that shows how to TASK in three steps. Put a headline above the window and use word-highlight captions.
+```
+
+**Course lesson**
+
+```text
+Make a course lesson with Demo Video Studio about TOPIC, using APP. Start with the goal, explain each step slowly, and end with a recap. Add chapters.
+```
+
+**Desktop app**
+
+```text
+Record a tutorial of the desktop app APP NAME with Demo Video Studio: open FILE, do TASK, and show the result. Tell me before you take over the mouse and keyboard.
+```
+
+**Fix one line**
+
+```text
+In the video VIDEO NAME, change the narration line "OLD LINE" to "NEW LINE". Keep the rest as it is, update the captions, and check the narration again.
+```
+
+**Change the voice**
+
+```text
+Let me hear three calm female voices, then remake VIDEO NAME with the one I pick.
+```
+
+**Add a language**
+
+```text
+Make a Spanish version of VIDEO NAME: translate the narration and captions, suggest a Spanish voice, and show me the script before you record.
+```
 
 ---
 
@@ -98,21 +188,27 @@ Screen recordings drift out of date, and redoing one by hand means recording, na
 
 ---
 
-## Download & Install
+## Install by Hand
 
-Download `demo-video-studio_<version>_skill.zip` from the [latest release](https://github.com/ShahFaisalGfG/demo-video-studio/releases/latest), check it against its `.sha256` file, and unzip it. The zip holds one `demo-video-studio` folder. Or clone the repository:
+Clone the repository, or download `demo-video-studio_<version>_skill.zip` from the [latest release](https://github.com/ShahFaisalGfG/demo-video-studio/releases/latest), check it against its `.sha256` file, and unzip it. The zip holds one `demo-video-studio` folder.
 
 ```bash
 git clone https://github.com/ShahFaisalGfG/demo-video-studio.git
 ```
 
-Install into every supported agent's user skill folder:
+Install it for every supported agent on this computer:
 
 ```bash
-node demo-video-studio/scripts/install-skill.mjs --host all
+node demo-video-studio/scripts/install-skill.mjs
 ```
 
-Use `--host codex`, `claude`, `cursor`, or `agents` for one target, or `--destination <folder>` for another skill folder. Existing installations are kept unless `--force` is supplied, which moves the previous copy to a timestamped `demo-video-studio.backup-*` folder in `~/.demo_video/backups/<host>/` (`backups/destination-<hash>/` for a `--destination` folder). Agents load every skill in their skill folder, so backups stay outside it, and each install moves any backup that version 1.6.1 or earlier left there. A copy installed under the skill's former name, `demo-video`, moves to the backups too, so the agent loads one copy.
+Then ask your agent to "set up demo-video-studio", or run the setup yourself:
+
+```bash
+node demo-video-studio/scripts/studio.mjs setup
+```
+
+`--host codex`, `claude`, `cursor`, or `agents` installs for one agent, `--host all` for all four, and `--destination <folder>` into another skill folder. An existing copy is kept unless you add `--force`, which moves it to `~/.demo_video/backups/` first. Agents load every skill in their skill folder, so backups stay outside it. A copy installed under the skill's former name, `demo-video`, moves to the backups too.
 
 ### Supported agents
 
@@ -128,10 +224,10 @@ The skill follows the Agent Skills `SKILL.md` format:
 ### Requirements
 
 - Node.js 20 or newer
-- Python 3.10 or newer for Kokoro, Piper, subtitle alignment, narration verification, OCR, desktop automation, or updates
+- Python 3.10 to 3.13. Newer versions can be installed beside it; the skill finds one that fits. OCR checks need 3.12 or older
 - Internet access for the first model and browser download
-- At least 4 GB of free cache space for models and caches; more when using local VLMs
-- For voice cloning (optional): Python 3.10 to 3.13, 4 to 8 GB of free space per engine, and an NVIDIA GPU for the fastest engine; NeuTTS Air runs on the CPU
+- About 2 GB of disk space, or 4 GB with narration checking, and 1 GB to spare while installing; more when using local VLMs
+- For voice cloning (optional): 5 to 8 GB of free space per engine, and an NVIDIA GPU for the fastest engine; NeuTTS Air runs on the CPU
 
 ### Updates
 
@@ -145,30 +241,34 @@ The update downloads `skill-manifest.json` and accepts it only when its signatur
 
 Copies installed as `demo-video` (1.7.0 and earlier) update the same way: their update reads `release-manifest.json`, installs the skill as `demo-video-studio`, and moves the old folder to `~/.demo_video/backups/<host>/`. The runtime keeps its folder, `~/.demo_video`, so browsers, models, voice profiles, and caches carry over.
 
-The check result is kept in `~/.demo_video/update-check.json`, and `doctor.mjs` reports it. A failed check stays silent and never stops bootstrap. Set `DEMO_VIDEO_NO_UPDATE_CHECK=1` to turn the check off.
+The check result is kept in `~/.demo_video/update-check.json`, and `studio.mjs status` reports it. A failed check stays silent and never stops bootstrap. Set `DEMO_VIDEO_NO_UPDATE_CHECK=1` to turn the check off.
 
 ---
 
-## Quick Start
+## How It Works
 
-1. Bootstrap the isolated runtime and check what this PC supports:
+1. You describe the video. The agent follows [SKILL.md](SKILL.md) and confirms the flow, the format, and the voice.
+2. It writes a recording definition from a template ([browser](template.recording.json), [short](template.short.recording.json), [course](template.course.recording.json), or [desktop](template.desktop-recording.json)) and checks every step against the running app.
+3. It narrates, records, and renders the video, listens to the result with speech recognition, and checks the final frames.
+4. It exports the clean and captioned versions. Later changes reuse whatever did not change.
 
-   ```bash
-   node <installed-skill>/scripts/bootstrap.mjs
-   node ~/.demo_video/scripts/doctor.mjs
-   ```
+For a new guide, the agent follows the [tutorial direction](references/tutorials.md), for social formats and courses the [creator guide](references/creator.md), and for final files and revisions the [delivery workflow](references/delivery.md). [reference.md](reference.md) holds the schemas and advanced options.
 
-   Bootstrap stores runtimes, browser binaries, models, and caches under `~/.demo_video`. It does not modify the target application's dependencies. It is fast after the first run.
+---
 
-2. Ask your agent for a video. For example, in Codex:
+## Your Defaults
 
-   > Use $demo-video-studio to create a clear tutorial of the sign-up flow at http://localhost:3000, with Kokoro narration, focused interactions, and captioned and clean versions.
+Your agent changes these when you ask. The same commands work in PowerShell and in Bash:
 
-   In Claude Code, describe the video you want or run `/demo-video-studio`.
+```bash
+node "$HOME/.demo_video/scripts/studio.mjs" config
+node "$HOME/.demo_video/scripts/studio.mjs" voices --language english
+node "$HOME/.demo_video/scripts/studio.mjs" voices preview af_heart
+node "$HOME/.demo_video/scripts/studio.mjs" config set voice af_heart
+node "$HOME/.demo_video/scripts/studio.mjs" config reset
+```
 
-3. The agent follows [SKILL.md](SKILL.md): it confirms the flow and deliverables, writes a recording definition from [template.recording.json](template.recording.json) or [template.desktop-recording.json](template.desktop-recording.json), verifies the steps, renders the narrated video, and runs the final quality gate.
-
-For a new guide, the agent follows the [tutorial direction](references/tutorials.md). For final files and revisions, it uses the [delivery workflow](references/delivery.md). [reference.md](reference.md) holds the schemas and advanced options.
+Defaults are kept in `~/.demo_video/config.json` and apply to every video that does not choose its own value. Each command takes `--help`, and `--json` for scripts.
 
 ---
 
@@ -202,7 +302,7 @@ macOS native capture requires Screen Recording permission. Native automation req
 ## Local Models
 
 - Kokoro v1.0 is the primary narration engine. Its full-precision model and voices (354 MB) download once from the timed `model-files-v1.1` export, are checked against pinned SHA-256 digests, and remain cached; `kokoroPrecision` selects the smaller `fp16` or `int8` model.
-- Voice cloning is optional and installs per engine on first use: Qwen3-TTS (about 2.5 GB) or NeuTTS Air (about 3 GB, Hugging Face login required), plus PyTorch and a 400 MB speaker-check model. XTTS-v2 and OmniVoice are available as fallbacks whose weights forbid commercial use. See [references/voice-cloning.md](references/voice-cloning.md).
+- Voice cloning is optional and installs per engine on first use: Qwen3-TTS (about 2.5 GB) or NeuTTS Air (about 3 GB, Hugging Face login required), plus about 4 GB for PyTorch and its libraries and a 400 MB speaker-check model. XTTS-v2 and OmniVoice are available as fallbacks whose weights forbid commercial use. See [references/voice-cloning.md](references/voice-cloning.md).
 - Piper is the second engine (`engine: "piper"`, default voice `en_US-ryan-medium`). Engine failures stop the render; another engine runs only when `fallbackEngine` names it.
 - faster-whisper aligns captions to speech, scores voice pronunciation, and verifies narration (`large-v3-turbo` by default for verification).
 - Qwen3-VL semantic evidence works through an OpenAI-compatible local endpoint. Set `DEMO_VLM_BASE_URL` and optionally `DEMO_VLM_MODEL`.
@@ -224,85 +324,13 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 
 ---
 
-## Development & Tests
-
-After changing the skill, run its checks from the repository root:
-
-```bash
-node scripts/bootstrap.mjs
-node ~/.demo_video/scripts/self-test.mjs
-node ~/.demo_video/scripts/release-test.mjs
-python scripts/desktop-runner.py tests/desktop-smoke.recording.json --validate
-```
-
-Add `--with-kokoro` or `--with-piper` to the release test to run its narration checks with that engine instead of TinyTTS.
-
-`bootstrap.mjs` syncs the scripts into `~/.demo_video`, so run it again after every edit before testing. The self-test covers the owned recorder with the human cursor, human path planning, conditional and response-bound actions, cached voice selection, narration pronunciation, audio mastering, pacing analysis, encoder selection, and GOP patching; add `--with-ocr` for OCR evidence or `--with-asr` for pronunciation scoring when the tiny faster-whisper model is cached. The release test checks paired delivery, whole-number silence compaction, flash detection, desktop path planning, signed update checks, a full update from a local release server and where installs keep their backups, engine fallback rules, and narration revisions.
-
-[CI](.github/workflows/ci.yml) runs these checks on Windows, Linux, and macOS for every push and pull request, plus the OCR evidence test on Windows. CI sets `DEMO_VIDEO_NO_UPDATE_CHECK=1`, so bootstrap never contacts the published releases there.
-
----
-
-## Versioning & Releases
-
-Demo Video Studio follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`. The version lives in one place, the [VERSION](VERSION) file. Releases are tagged `v<version>` and published as **Demo Video Studio v\<version\>** with eight files:
-
-| File | Contents |
-| --- | --- |
-| `demo-video-studio_<version>_skill.zip` | The skill in one `demo-video-studio` folder, with fixed timestamps so the same source always gives the same zip |
-| `demo-video-studio_<version>_skill.zip.sha256` | The zip's SHA-256 checksum |
-| `skill-manifest.json` | Name, version, archive name, checksum, and file count |
-| `skill-manifest.json.sig` | ECDSA P-256 signature of the manifest, which installed copies check before offering an update |
-| `demo-video_<version>_skill.zip`, `.sha256` | The same skill in a `demo-video` folder, for copies installed under the former name |
-| `release-manifest.json`, `.sig` | The signed manifest those copies read; their update installs `demo-video-studio` and moves the old copy |
-
-Build both zips, checksums, and manifests locally with:
-
-```bash
-python scripts/package-skill.py . ./dist
-```
-
-### Update signing key
-
-Every release manifest is signed with one ECDSA P-256 key that belongs to this repository. The private key lives in Doppler (project `demo-video`, the repository's name before the rename, config `prd`, secret `UPDATE_SIGNING_KEY`) and is copied from there to the repository's `UPDATE_SIGNING_KEY` Actions secret; its public half is in `UPDATE_PUBLIC_KEYS` in [scripts/lib/update-check.mjs](scripts/lib/update-check.mjs). Run these in WSL, where the Doppler and GitHub CLIs are signed in:
-
-```bash
-# Copy the key from Doppler to GitHub again (after replacing it, say)
-doppler secrets get UPDATE_SIGNING_KEY -p demo-video -c prd --plain | gh secret set UPDATE_SIGNING_KEY --repo ShahFaisalGfG/demo-video-studio
-# Print the public half, the form `UPDATE_PUBLIC_KEYS` in [scripts/lib/update-check.mjs](scripts/lib/update-check.mjs) holds
-doppler secrets get UPDATE_SIGNING_KEY -p demo-video -c prd --plain | openssl ec -pubout
-# Sign a local build with it
-doppler run -p demo-video -c prd -- python3 scripts/sign_update.py dist/skill-manifest.json --expect scripts/lib/update-check.mjs
-```
-
-To replace the key, store a new one in Doppler, release one version signed with the old key whose list holds both public keys, then copy the new key to GitHub. If the key were lost, installed copies could no longer verify updates. Doppler keeps it, with its version history; never commit it or leave a copy in a file.
-
-`scripts/sign_update.py` signs a file the same way the gfgRoyal desktop apps sign theirs, and needs the `cryptography` package. `--expect` stops it when the key's public half is not in the named source file.
-
-### Publishing a release
-
-To release a version:
-
-1. Update [VERSION](VERSION) and write `release_notes/release_notes_v<version>.md`.
-2. Add the version to the [Changelog](#changelog) below.
-3. Tag the release commit and push the tag:
-
-   ```bash
-   git tag v1.5.0
-   git push origin v1.5.0
-   ```
-
-The [Build and Release](.github/workflows/build-release.yml) workflow checks that the tag matches `VERSION` and that the release notes exist, runs the full CI suite, packages the skill, signs the manifest, and publishes the GitHub release. It stops before publishing when the `UPDATE_SIGNING_KEY` secret is missing, or when no key in `UPDATE_PUBLIC_KEYS` verifies the new signature. Re-running it, or pushing the tag again, replaces the files of the existing release.
-
----
-
 ## Contributing
 
 Contributions are welcome - bug reports, fixes, new capture sources, voices, or a clearer sentence in the docs.
 
 1. **Fork** the repository and clone your fork
 2. Create a feature branch: `git checkout -b feature/your-feature`
-3. Make your changes and run the checks in [Development & Tests](#development--tests)
+3. Make your changes and run the checks in the [developer guide](docs/development.md)
 4. Commit with a clear message and open a **Pull Request** targeting `main`
 
 Keep credentials, client recordings, and generated media out of commits. For significant changes, please [open an issue](https://github.com/ShahFaisalGfG/demo-video-studio/issues) first to discuss the approach.
@@ -311,7 +339,15 @@ Keep credentials, client recordings, and generated media out of commits. For sig
 
 ## Changelog
 
-### v1.7.1 - December 2026 *(current)*
+### v1.8.0 - December 2026 *(current)*
+- 🚀 **One-step setup** - say "set up demo-video-studio" to install everything and get a narrated test video
+- 🎚️ **Your defaults** - choose a voice, speed, and other settings once for every video
+- 🔊 **Voice list and previews** - find Kokoro, Piper, TinyTTS, and cloned voices by language, and hear them first
+- 🧭 **Guided voice cloning** - one step at a time, with the same consent and voice checks
+- 🪟 **Commands that work everywhere** - the same lines run in PowerShell and in Bash
+- 🌍 **Narration checking in the video's language**, not only in English
+
+### v1.7.1 - December 2026
 - 🏷️ **Renamed to `demo-video-studio`** - the skill name, folder, release files, and repository now match Demo Video Studio
 - 🔄 **Automatic move** - copies installed as `demo-video` update to `demo-video-studio` through their usual update, keeping every model and cache
 

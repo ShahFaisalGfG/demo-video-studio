@@ -10,10 +10,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { demoVideoHome } from './npm-env.mjs';
-import { ensureVenv, venvReady } from './python-venv.mjs';
+import { MAX_VOICE_PYTHON_MINOR, ensureVenv, runInstaller, venvReady } from './python-venv.mjs';
 
 const TORCH = ['torch==2.8.*', 'torchaudio==2.8.*'];
 const SPEAKER_MODEL = { repo: 'microsoft/wavlm-base-plus-sv', revision: 'feb593a6c23c1cc3d9510425c29b0a14d2b07b1e' };
+// The speaker check's model, and an engine's Python libraries with CPU PyTorch as measured for Qwen3-TTS; CUDA builds take more.
+const SPEAKER_MODEL_MB = 400;
+const CLONE_ENVIRONMENT_MB = 4200;
 const LLAMA_CPU_INDEX = 'https://abetlen.github.io/llama-cpp-python/whl/cpu';
 
 export const CLONE_MODELS = {
@@ -128,6 +131,7 @@ export function ensureCloneEnv(name) {
   const model = cloneModel(name);
   const venvDir = cloneVenvDir(name);
   const spec = { imports: [...model.imports, 'torch', 'transformers', 'huggingface_hub'], purpose: `${model.label} voice cloning`,
+    maxMinor: MAX_VOICE_PYTHON_MINOR,
     // Perth, the watermark, still imports pkg_resources, which setuptools 81 removed.
     packages: [...model.packages, ...TORCH, 'huggingface_hub[hf_xet]>=0.30', 'setuptools<81'] };
   if (!venvReady(venvDir, spec.imports)) {
@@ -135,10 +139,10 @@ export function ensureCloneEnv(name) {
     console.log(`[clone] installing ${model.label} (${gpu ? 'CUDA' : 'CPU'} PyTorch) into ${venvDir}; `
       + `first synthesis then downloads about ${(model.downloadMb / 1000).toFixed(1)} GB of model files ...`);
     // PyTorch comes first from its own index so the engine packages reuse it instead of pulling another build.
-    const python = ensureVenv(venvDir, { imports: ['torch'], purpose: spec.purpose,
+    const python = ensureVenv(venvDir, { imports: ['torch'], purpose: spec.purpose, maxMinor: spec.maxMinor,
       packages: [...TORCH, '--index-url', gpu ? 'https://download.pytorch.org/whl/cu128' : 'https://download.pytorch.org/whl/cpu'] });
-    execFileSync(python, ['-m', 'pip', 'install', '--quiet', '--disable-pip-version-check',
-      ...(model.extraIndex ? ['--extra-index-url', model.extraIndex] : []), ...spec.packages], { stdio: 'inherit' });
+    runInstaller(python, ['-m', 'pip', 'install', '--quiet', '--disable-pip-version-check',
+      ...(model.extraIndex ? ['--extra-index-url', model.extraIndex] : []), ...spec.packages], `${model.label} did not install.`);
   }
   return ensureVenv(venvDir, spec);
 }
@@ -154,12 +158,39 @@ export function cloneEnvReady(name) {
   return venvReady(cloneVenvDir(name), [...model.imports, 'torch', 'transformers']);
 }
 
+/** What an engine still needs before it can speak: its libraries and model files, with their approximate size on disk. */
+export function cloneInstallState(name) {
+  const environment = cloneEnvReady(name);
+  // clone-worker.py marks each finished snapshot, so an interrupted download still counts as missing.
+  const missing = cloneDownloads(name).filter(({ repo, revision }) => !fs.existsSync(path.join(cloneModelDir(),
+    repo.replace('/', '--'), revision.slice(0, 12), '.complete')));
+  const models = missing.some(({ repo }) => repo !== SPEAKER_MODEL.repo) ? cloneModel(name).downloadMb : 0;
+  const speaker = missing.some(({ repo }) => repo === SPEAKER_MODEL.repo) ? SPEAKER_MODEL_MB : 0;
+  return { installed: environment && !missing.length,
+    missingMb: (environment ? 0 : CLONE_ENVIRONMENT_MB) + models + speaker };
+}
+
+/** Folder that holds every voice profile. */
+function voiceProfilesRoot() {
+  return path.join(demoVideoHome(), 'voices');
+}
+
+/** Finished voice profiles on this computer, without their speaker vectors. */
+export function listVoiceProfiles() {
+  const root = voiceProfilesRoot();
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root).filter((name) => fs.existsSync(path.join(root, name, 'profile.json'))).map((name) => {
+    const { speaker, created, model, rights } = JSON.parse(fs.readFileSync(path.join(root, name, 'profile.json'), 'utf8'));
+    return { name, speaker, created, model, rights };
+  });
+}
+
 /** Folder of a voice profile; profiles live outside every project. */
 export function voiceProfileDir(profile) {
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(String(profile ?? ''))) {
     throw new Error('Voice profile names use letters, digits, dashes, and underscores (up to 64).');
   }
-  return path.join(demoVideoHome(), 'voices', profile);
+  return path.join(voiceProfilesRoot(), profile);
 }
 
 /** Read a voice profile, refusing one without a consent record. */

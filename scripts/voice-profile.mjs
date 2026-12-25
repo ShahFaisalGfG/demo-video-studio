@@ -8,6 +8,7 @@
 //   node voice-profile.mjs create <profile> --clip <reference> --consent-clip <consent>
 //        [--rights own|licensed] [--evidence <permission file>] [--transcript "exact words"]
 //        [--model auto|qwen3-tts|neutts-air|xtts|omnivoice] [--no-watermark]
+//   node voice-profile.mjs transcript <profile> --transcript "exact words"   correct the words heard in the reference
 //   node voice-profile.mjs check <profile> | list | delete <profile>
 //
 // Only the person whose voice it is, or someone holding their written permission, may create a profile. The
@@ -23,9 +24,10 @@ import { fileURLToPath } from 'node:url';
 import ffmpegPath from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
 import { alignEnvironment, ensureAlignEnv } from './lib/align-venv.mjs';
-import { cloneEnvironment, cloneModel, cloneModelDir, ensureCloneEnv, licenseWarning, resolveCloneModel, voiceProfileDir }
-  from './lib/clone-env.mjs';
+import { cloneEnvironment, cloneModel, cloneModelDir, ensureCloneEnv, licenseWarning, listVoiceProfiles, readVoiceProfile,
+  resolveCloneModel, voiceProfileDir } from './lib/clone-env.mjs';
 import { demoVideoHome } from './lib/npm-env.mjs';
+import { readUserConfig } from './lib/user-config.mjs';
 
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const READING = 'Thanks for joining me. In this short video I will show you how to get set up, find the settings you need, '
@@ -230,10 +232,23 @@ function create(profile) {
     console.log(JSON.stringify({ profile, speaker: pending.speaker, model: cloneModel(model).label, transcript,
       checks: prepared.checks, selfSimilarity, consentSimilarity, floor, watermark: profileData.watermark,
       next: `Set narrationConfig.engine "clone" and cloneVoice "${profile}". Check the transcript matches the recording word `
-        + 'for word; correct it with --transcript if not.' }, null, 2));
+        + `for word; if not, run: voice-profile.mjs transcript ${profile} --transcript "the exact words"` }, null, 2));
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
+}
+
+/** Replace the words of the reference recording after a recognition mistake; the recordings and the consent stay as they are. */
+function correctTranscript(profile) {
+  if (!options.transcript?.trim()) throw new Error('transcript needs --transcript "the exact words in the reference recording".');
+  readVoiceProfile(profile);
+  const file = path.join(voiceProfileDir(profile), 'profile.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.reference.transcript = options.transcript.trim();
+  fs.writeFileSync(file, JSON.stringify(data, null, 1) + '\n');
+  // Engines keep what they computed from the reference and its words.
+  fs.rmSync(path.join(voiceProfileDir(profile), 'engines'), { recursive: true, force: true });
+  console.log(JSON.stringify({ profile, transcript: data.reference.transcript }, null, 2));
 }
 
 function check(profile) {
@@ -244,12 +259,7 @@ function check(profile) {
 }
 
 function list() {
-  const root = path.join(demoVideoHome(), 'voices');
-  const names = fs.existsSync(root) ? fs.readdirSync(root).filter((name) => fs.existsSync(path.join(root, name, 'profile.json'))) : [];
-  console.log(JSON.stringify(names.map((name) => {
-    const { speaker, created, model, rights } = JSON.parse(fs.readFileSync(path.join(root, name, 'profile.json'), 'utf8'));
-    return { name, speaker, created, model, rights };
-  }), null, 2));
+  console.log(JSON.stringify(listVoiceProfiles(), null, 2));
 }
 
 /**
@@ -287,7 +297,10 @@ function remove(profile) {
     }
   }
   fs.rmSync(dir, { recursive: true, force: true });
-  console.log(JSON.stringify({ deleted: profile, cachedClipsDeleted: clips, recordingsCleared: recordings,
+  const isDefault = readUserConfig().cloneVoice === profile;
+  console.log(JSON.stringify({ deleted: profile,
+    defaults: isDefault ? 'This was your default cloned voice. Choose another with: studio.mjs config set voice <name>' : undefined,
+    cachedClipsDeleted: clips, recordingsCleared: recordings,
     note: recordings.length ? 'Videos already exported in these projects still contain the voice; delete them there if needed.' : undefined },
   null, 2));
 }
@@ -297,13 +310,14 @@ try {
   else if (command === 'consent') consent(positional[0]);
   else if (command === 'record') record(positional[0]);
   else if (command === 'create') create(positional[0]);
+  else if (command === 'transcript') correctTranscript(positional[0]);
   else if (command === 'check') check(positional[0]);
   else if (command === 'list') list();
   else if (command === 'delete') remove(positional[0]);
   else {
     console.error('Usage: node voice-profile.mjs script | consent <profile> --speaker "Name" | record <file.wav> [--seconds 30] | '
       + 'create <profile> --clip <reference> --consent-clip <consent> [--rights own|licensed --evidence <file>] '
-      + '[--transcript "..."] [--model auto|qwen3-tts|neutts-air|xtts|omnivoice] [--no-watermark] | check <profile> | list | '
+      + '[--transcript "..."] [--model auto|qwen3-tts|neutts-air|xtts|omnivoice] [--no-watermark] | transcript <profile> --transcript "..." | check <profile> | list | '
       + 'delete <profile>');
     process.exitCode = 1;
   }

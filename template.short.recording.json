@@ -13,9 +13,6 @@
     "url": "REPLACE_WITH_PRODUCT_NAME"
   },
   "narrationConfig": {
-    "engine": "kokoro",
-    "kokoroVoice": "am_michael",
-    "fallbackEngine": null,
     "strictNarration": true,
     "pronunciations": {
       "PRODUCT_NAME": "Product Name"

@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { demoVideoHome } from './npm-env.mjs';
-import { systemPython, venvBin } from './python-venv.mjs';
+import { runInstaller, systemPython, venvBin } from './python-venv.mjs';
 
 const VENV_DIRNAME = '.demovideo_venv';
 const MIN_PIPER_VERSION = '1.6.0';
@@ -73,11 +73,9 @@ function isAtLeast(version, min) {
 function createVenv(venvDir) {
   fs.mkdirSync(path.dirname(venvDir), { recursive: true });
   console.log(`[piper-venv] creating isolated venv at ${venvDir} ...`);
-  execFileSync(systemPython('Piper narration'), ['-m', 'venv', venvDir], { stdio: 'inherit' });
+  runInstaller(systemPython('Piper narration'), ['-m', 'venv', venvDir], `Python could not create ${venvDir}.`);
   console.log('[piper-venv] installing piper-tts ...');
-  execFileSync(venvBin(venvDir, 'pip'), ['install', '--quiet', PIPER_REQUIREMENT], {
-    stdio: 'inherit',
-  });
+  runInstaller(venvBin(venvDir, 'pip'), ['install', '--quiet', PIPER_REQUIREMENT], 'Piper did not install.');
 }
 
 function repairVenv(venvDir) {
@@ -88,9 +86,7 @@ function repairVenv(venvDir) {
 
 function updateVenv(venvDir) {
   console.log(`[piper-venv] installing ${PIPER_REQUIREMENT} in ${venvDir} ...`);
-  execFileSync(venvBin(venvDir, 'pip'), ['install', '--quiet', '--upgrade', PIPER_REQUIREMENT], {
-    stdio: 'inherit',
-  });
+  runInstaller(venvBin(venvDir, 'pip'), ['install', '--quiet', '--upgrade', PIPER_REQUIREMENT], 'Piper did not update.');
 }
 
 /**

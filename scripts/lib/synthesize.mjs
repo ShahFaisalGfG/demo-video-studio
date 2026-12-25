@@ -13,12 +13,14 @@ import readline from 'node:readline';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensurePiperEnv } from './piper-venv.mjs';
+import { demoVideoHome } from './npm-env.mjs';
+import { runInstaller } from './python-venv.mjs';
 import { DEFAULT_KOKORO_VOICE, ensureKokoroEnv, kokoroLanguage } from './kokoro-env.mjs';
 import { cloneEnvironment, cloneModelDir, ensureCloneEnv, licenseWarning, readVoiceProfile, resolveCloneModel, voiceProfileDir } from './clone-env.mjs';
 
 export const ENGINES = ['kokoro', 'piper', 'tiny-tts', 'clone'];
 export const DEFAULT_ENGINE = 'kokoro';
-const DEFAULT_PIPER_VOICE = 'en_US-ryan-medium';
+export const DEFAULT_PIPER_VOICE = 'en_US-ryan-medium';
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'kokoro-worker.py');
 const CLONE_WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'clone-worker.py');
 // A first cloning run downloads gigabytes of model files before it answers, and a CPU take can be slow.
@@ -45,16 +47,29 @@ async function synthesizeWithTinyTts(text, outPath, { speaker = 'MALE', speed = 
   await tts.speak(text, { output: outPath, speaker, speed });
 }
 
+/** Folder of downloaded Piper voices, beside Piper's default environment. */
+export function piperVoiceDir() {
+  return path.join(demoVideoHome(), '.demovideo_voices');
+}
+
+/** Whether a Piper voice and its settings file are in `voiceDir`. */
+export function piperVoicePresent(voice, voiceDir = piperVoiceDir()) {
+  return ['.onnx', '.onnx.json'].every((extension) => fs.existsSync(path.join(voiceDir, voice + extension)));
+}
+
+/** Install Piper when missing and download one voice; returns the voice's model file. */
+export function ensurePiperVoice(voice) {
+  return ensurePiperModel(piperVoiceDir(), ensurePiperEnv().pythonBin, voice);
+}
+
 function ensurePiperModel(voiceDir, pythonBin, voice) {
   const modelPath = path.join(voiceDir, `${voice}.onnx`);
-  const configPath = `${modelPath}.json`;
-  if (fs.existsSync(modelPath) && fs.existsSync(configPath)) return modelPath;
+  if (piperVoicePresent(voice, voiceDir)) return modelPath;
 
   fs.mkdirSync(voiceDir, { recursive: true });
   console.log(`[synthesize] downloading piper voice "${voice}" (one-time, ~60MB)...`);
-  execFileSync(pythonBin, ['-m', 'piper.download_voices', voice, '--download-dir', voiceDir], {
-    stdio: 'inherit',
-  });
+  runInstaller(pythonBin, ['-m', 'piper.download_voices', voice, '--download-dir', voiceDir],
+    `The Piper voice "${voice}" did not download.`);
   return modelPath;
 }
 

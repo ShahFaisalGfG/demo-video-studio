@@ -30,14 +30,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { browsersDir, demoVideoHome, projectCacheDir } from './lib/npm-env.mjs';
 import { applyRecordingPreset } from './lib/presets.mjs';
+import { takeBaseUrl } from './lib/base-url.mjs';
 
 process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH ?? browsersDir(demoVideoHome());
 const { chromium } = await import('playwright');
 const { ensureAuthState } = await import('./lib/auth-refresh.mjs');
 
+takeBaseUrl();
 const inputPath = process.argv[2];
 if (!inputPath) {
-  console.error('Usage: node verify-steps.mjs demo/<name>.recording.json');
+  console.error('Usage: node verify-steps.mjs demo/<name>.recording.json [--base-url <url>]');
   process.exit(1);
 }
 

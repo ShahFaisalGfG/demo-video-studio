@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import ffprobe from 'ffprobe-static';
-import { DEFAULT_ENGINE, synthesize } from './synthesize.mjs';
+import { DEFAULT_ENGINE, DEFAULT_PIPER_VOICE, synthesize } from './synthesize.mjs';
 import { DEFAULT_KOKORO_VOICE, kokoroIdentity, kokoroLanguage } from './kokoro-env.mjs';
 import { readVoiceProfile, resolveCloneModel } from './clone-env.mjs';
 
@@ -30,12 +30,13 @@ function voiceIdentity(engine, config) {
       ? [fs.statSync(model).size, fs.statSync(model).mtimeMs,
         fs.existsSync(`${model}.json`) ? fs.readFileSync(`${model}.json`, 'utf8') : null]
       : null;
-    return { voice: config.piperVoice ?? 'en_US-ryan-medium', model, identity, speaker: config.piperSpeaker,
+    return { voice: config.piperVoice ?? DEFAULT_PIPER_VOICE, model, identity, speaker: config.piperSpeaker,
       venv: config.venvDir };
   }
   if (engine === 'clone') {
-    // The profile's reference hash changes when the voice is re-recorded, so old clips are never reused for it.
-    return { profile: config.cloneVoice, reference: readVoiceProfile(config.cloneVoice).reference.sha256,
+    // The profile's reference changes when the voice is re-recorded or its words are corrected, so old clips are never reused.
+    const { sha256, transcript } = readVoiceProfile(config.cloneVoice).reference;
+    return { profile: config.cloneVoice, reference: sha256, transcript,
       model: resolveCloneModel(config), language: config.cloneLanguage ?? null };
   }
   return { speaker: config.speaker ?? 'MALE' };

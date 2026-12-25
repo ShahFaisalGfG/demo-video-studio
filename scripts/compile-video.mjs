@@ -27,6 +27,8 @@ import { selectEncoder } from './lib/encoder.mjs';
 import { masterAudio } from './lib/audio-mastering.mjs';
 import { ensureDeglitchEnv } from './lib/desktop-venv.mjs';
 import { watchTestreelFailures } from './lib/testreel-failures.mjs';
+import { takeBaseUrl } from './lib/base-url.mjs';
+import { narrationFingerprint } from './lib/user-config.mjs';
 
 const ffprobePath = ffprobeStatic.path;
 
@@ -34,9 +36,10 @@ const expectedBrowsers = browsersDir(demoVideoHome());
 process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH ?? expectedBrowsers;
 const { ensureAuthState } = await import('./lib/auth-refresh.mjs');
 
+takeBaseUrl();
 const inputPath = process.argv[2];
 if (!inputPath) {
-  console.error('Usage: node compile-video.mjs demo/<name>.recording.json [--reuse-video <verified-silent-video>]');
+  console.error('Usage: node compile-video.mjs demo/<name>.recording.json [--base-url <url>] [--reuse-video <verified-silent-video>]');
   process.exit(1);
 }
 const reuseIndex = process.argv.indexOf('--reuse-video');
@@ -58,9 +61,9 @@ if (!fs.existsSync(resolvedPath) || !fs.existsSync(manifestPath)) {
 
 const resolvedDef = JSON.parse(fs.readFileSync(resolvedPath, 'utf-8'));
 const { manifest, definitionHash: narrationHash } = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
-const sourceHash = crypto.createHash('sha256').update(fs.readFileSync(inputPath)).digest('hex');
-if (narrationHash !== sourceHash) {
-  throw new Error('Narration is stale or from an older pipeline. Run generate-narration.mjs for this definition again.');
+if (narrationHash !== narrationFingerprint(inputPath)) {
+  throw new Error('Narration is stale: the definition or your default settings changed since it was made. '
+    + 'Run generate-narration.mjs for this definition again.');
 }
 const desktopCapture = resolvedDef.capture?.type === 'desktop';
 if (resolvedDef.quality?.requireEvidence === true) {
@@ -152,7 +155,7 @@ if (!desktopCapture && !reuseVideoPath && !automaticReusePath) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
   } catch (err) {
     console.error(`[${name}] Could not reach ${targetUrl} (${err.message}).`);
-    console.error('Start the dev server (or set the correct DEMO_BASE_URL) before recording.');
+    console.error('Start the dev server (or pass the correct --base-url) before recording.');
     process.exit(1);
   }
 }

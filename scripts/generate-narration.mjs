@@ -12,7 +12,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { demoVideoHome, projectCacheDir } from './lib/npm-env.mjs';
 import { disposeSynthesizer, voiceLabel } from './lib/synthesize.mjs';
 import { cachedNarration } from './lib/narration-cache.mjs';
@@ -21,20 +20,25 @@ import { alignWords } from './lib/word-timings.mjs';
 import { selectVoice } from './lib/voice-selection.mjs';
 import { HUMAN_REACH_EXTRA_MS, POINTER_ACTIONS, cursorSettings } from './lib/human-cursor.mjs';
 import { applyRecordingPreset } from './lib/presets.mjs';
+import { takeBaseUrl } from './lib/base-url.mjs';
+import { DEFAULT_BUFFER_MS, narrationFingerprint, readUserConfig, withUserDefaults } from './lib/user-config.mjs';
 
 const DEFAULT_PAUSE_AFTER = 500; // testreel's own documented default for non-wait steps
 
+takeBaseUrl();
 const inputPath = process.argv[2];
 const reviewOnly = process.argv.includes('--review');
 if (!inputPath) {
-  console.error('Usage: node generate-narration.mjs demo/<name>.recording.json [--review]');
+  console.error('Usage: node generate-narration.mjs demo/<name>.recording.json [--review] [--base-url <url>]');
   process.exit(1);
 }
 
 const name = path.basename(inputPath).replace(/\.recording\.json$/, '');
 // A preset fills the fields the definition leaves out, so every later step sees the same viewport and stage.
 const def = applyRecordingPreset(JSON.parse(fs.readFileSync(inputPath, 'utf-8')));
-const definitionHash = crypto.createHash('sha256').update(fs.readFileSync(inputPath)).digest('hex');
+// The user's defaults fill what the video's narrationConfig leaves out, and count toward the staleness check.
+const userConfig = readUserConfig();
+const definitionHash = narrationFingerprint(inputPath, userConfig);
 function validateBranches(steps, nested = false) {
   for (const step of steps) {
     if (nested && (step.narration || step.spokenNarration)) {
@@ -67,7 +71,7 @@ for (const [i, step] of def.steps.entries()) {
 }
 
 const definitionDir = path.dirname(path.resolve(inputPath));
-let narrationCfg = def.narrationConfig || {};
+let narrationCfg = withUserDefaults(def.narrationConfig ?? {}, userConfig);
 function prepareScript(config) {
   return def.steps.map((step, index) => {
     if (!step.narration) return null;
@@ -114,7 +118,7 @@ if (voiceSelection.report) {
   console.log(`[${name}] selected voice ${voiceSelection.report.selected} ` +
     `(${voiceSelection.report.mode}${voiceSelection.report.cached ? ', cached' : ''}).`);
 }
-const bufferMs = narrationCfg.bufferMs ?? 450;
+const bufferMs = narrationCfg.bufferMs ?? DEFAULT_BUFFER_MS;
 const actionOverheadMs = narrationCfg.actionOverheadMs ?? 400;
 const initialSilenceMs = Math.max(0, narrationCfg.initialSilenceMs ?? 0);
 const finalSilenceMs = Math.max(0, narrationCfg.finalSilenceMs ?? 0);

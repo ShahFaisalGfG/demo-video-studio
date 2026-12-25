@@ -15,12 +15,7 @@
   },
   "outputSize": { "width": 1920, "height": 1080 },
   "narrationConfig": {
-    "engine": "kokoro",
-    "kokoroVoice": "am_michael",
-    "fallbackEngine": null,
-    "cacheNarration": true,
-    "strictNarration": true,
-    "audioMastering": true
+    "strictNarration": true
   },
   "quality": {
     "encoder": "auto",

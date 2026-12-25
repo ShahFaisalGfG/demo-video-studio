@@ -27,22 +27,25 @@ NeuTTS Air's model repositories are gated on Hugging Face with automatic approva
 
 ## Create a profile
 
+`studio.mjs clone` takes one step at a time. Run it with only the name to see the current step, the text to read aloud, and the command for that step; it keeps its place, so the user can stop and come back:
+
 ```bash
-# 1. The passage to read for the reference (about 25 seconds).
-node ~/.demo_video/scripts/voice-profile.mjs script
-
-# 2. The consent sentence, with a one-time code. The speaker reads exactly this.
-node ~/.demo_video/scripts/voice-profile.mjs consent my-voice --speaker "Full Name"
-
-# 3. Record both clips (ask first), or let the user record them in any app as WAV, FLAC, or MP3.
-node ~/.demo_video/scripts/voice-profile.mjs record reference.wav --seconds 30
-node ~/.demo_video/scripts/voice-profile.mjs record consent.wav --seconds 12
-
-# 4. Check both clips and create the profile.
-node ~/.demo_video/scripts/voice-profile.mjs create my-voice --clip reference.wav --consent-clip consent.wav
+node "$HOME/.demo_video/scripts/studio.mjs" clone my-voice
+node "$HOME/.demo_video/scripts/studio.mjs" clone my-voice --speaker "Full Name"
+node "$HOME/.demo_video/scripts/studio.mjs" clone my-voice --record reference
+node "$HOME/.demo_video/scripts/studio.mjs" clone my-voice --record consent
+node "$HOME/.demo_video/scripts/studio.mjs" clone my-voice --create
 ```
 
-For a voice the user holds permission for, add `--rights licensed --evidence permission.pdf`. The profile keeps the evidence file's SHA-256, not the file itself. The licensed speaker still records the consent sentence.
+- Show the user the passage or the sentence, and record only after they say they are ready. A recording made in any other app (WAV, FLAC, or MP3) works too: `--reference <file>` and `--consent <file>`.
+- The consent sentence carries a one-time code. Running `--speaker` again makes a new code, so an earlier consent recording no longer counts.
+- `--create` first names the download size when the engine is not installed. Ask the user, then add `--yes`.
+- When `--create` refuses a clip, the message says why; record that clip again and repeat the step.
+- `node "$HOME/.demo_video/scripts/studio.mjs" config set voice my-voice` makes the voice the default for every video that does not choose its own.
+
+The steps run `voice-profile.mjs`, which can also be used by itself: `script`, `consent`, `record`, `create`, `transcript`, `check`, `list`, and `delete`.
+
+For a voice the user holds permission for, add `--rights licensed --evidence permission.pdf` to the `--create` step. The profile keeps the evidence file's SHA-256, not the file itself. The licensed speaker still records the consent sentence.
 
 `create` refuses the reference and asks for another take when:
 
@@ -56,9 +59,9 @@ It warns, without refusing, about noise 20 to 30 dB under the voice and about pa
 
 The consent recording must contain the sentence and every digit of the code, and its voice must match the reference above the profile's similarity floor. The floor comes from the reference itself: the similarity of its two halves minus 0.15, kept between 0.70 and 0.90, so a voice is compared with its own natural variation.
 
-`create` prints the transcript of the reference. Cloning models follow the reference transcript word for word, so check it. If speech recognition got a word wrong, run `create` again with `--transcript "the exact words"`.
+`create` prints the transcript of the reference. Cloning models follow the reference transcript word for word, so check it. If speech recognition got a word wrong, correct it with `node "$HOME/.demo_video/scripts/studio.mjs" clone my-voice --transcript "the exact words"`; clips made with the earlier words are not reused.
 
-`check <profile>` shows a profile's checks, `list` lists profiles, and `delete <profile>` removes the profile and every cached copy of audio made with it, in every project: shared clips, each recording's narration clips and tracks, and its narration manifest (narrate those recordings again before compiling). Videos already exported into a project stay where they are; the command lists those projects so the user can delete them.
+`voice-profile.mjs check <profile>` shows a profile's checks, `list` lists profiles, and `delete <profile>` removes the profile and every cached copy of audio made with it, in every project: shared clips, each recording's narration clips and tracks, and its narration manifest (narrate those recordings again before compiling). Videos already exported into a project stay where they are; the command lists those projects so the user can delete them.
 
 ## Use it
 

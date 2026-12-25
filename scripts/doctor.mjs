@@ -1,52 +1,56 @@
+// Reports what is installed, what is missing, and the next step. It installs nothing and imports no npm package, so it
+// also runs before the first setup. `studio.mjs status` runs this script.
+
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import ffmpegPath from 'ffmpeg-static';
-import { browsersDir, demoVideoHome } from './lib/npm-env.mjs';
+import { fileURLToPath } from 'node:url';
+import { alignEnvReady } from './lib/align-venv.mjs';
+import { CLONE_MODELS, cloneEnvReady, hasNvidiaGpu, listVoiceProfiles } from './lib/clone-env.mjs';
 import { KOKORO_SPEC, kokoroModelsPresent, kokoroVenvDir } from './lib/kokoro-env.mjs';
-import { venvBin, venvReady } from './lib/python-venv.mjs';
+import { MIN_NODE_MAJOR, browsersDir, chromiumInstalled, demoVideoHome, runtimePackage } from './lib/npm-env.mjs';
+import { MAX_VOICE_PYTHON_MINOR, MIN_PYTHON_MINOR, findPython, venvBin, venvReady } from './lib/python-venv.mjs';
+import { CHECK_MODEL, checkModelPresent } from './lib/setup.mjs';
 import { updateCheckSummary } from './lib/update-check.mjs';
-import { CLONE_MODELS, cloneEnvReady, hasNvidiaGpu } from './lib/clone-env.mjs';
+import { describeUserConfig } from './lib/user-config.mjs';
 
-function command(name, args = ['--version']) {
-  try {
-    return execFileSync(name, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 }).trim();
-  } catch {
-    return null;
-  }
+if (process.argv.includes('--help')) {
+  console.log('Usage: node doctor.mjs [--json]\nShows what is installed, what is missing, and the next step.');
+  process.exit();
 }
 
+const setupCommand = `node "${path.join(path.dirname(fileURLToPath(import.meta.url)), 'studio.mjs')}" setup`;
 const checks = [];
 function add(name, passed, level, detail) {
   checks.push({ name, passed, level, detail });
 }
 
-const nodeMajor = Number(process.versions.node.split('.')[0]);
-add('Node.js', nodeMajor >= 20, 'required', `v${process.versions.node}; requires 20 or newer`);
+const nodeReady = Number(process.versions.node.split('.')[0]) >= MIN_NODE_MAJOR;
+add('Node.js', nodeReady, 'required', `v${process.versions.node}; requires ${MIN_NODE_MAJOR} or newer`);
 add('Operating system', ['win32', 'linux', 'darwin'].includes(process.platform), 'required', `${process.platform}/${process.arch}`);
-add('Bundled FFmpeg', Boolean(ffmpegPath && fs.existsSync(ffmpegPath)), 'required', ffmpegPath ?? 'missing');
-const browserRoot = browsersDir(demoVideoHome());
-const browserReady = fs.existsSync(browserRoot) && fs.readdirSync(browserRoot).some((entry) => entry.startsWith('chromium'));
-add('Chromium', browserReady, 'web', browserReady ? browserRoot : 'run scripts/bootstrap.mjs');
-const python = command('python3') ?? command('python');
-add('Python', Boolean(python), 'narration-desktop', python ?? 'Python 3 is unavailable');
+const ffmpegPath = runtimePackage('ffmpeg-static');
+const ffmpegReady = Boolean(ffmpegPath && fs.existsSync(ffmpegPath));
+add('Bundled FFmpeg', ffmpegReady, 'required', ffmpegReady ? ffmpegPath : 'installed by setup');
+const browserReady = chromiumInstalled();
+add('Chromium', browserReady, 'web', browserReady ? browsersDir() : 'installed by setup');
 const kokoroReady = venvReady(kokoroVenvDir(), KOKORO_SPEC.imports, KOKORO_SPEC.check) && kokoroModelsPresent();
+const python = findPython(MAX_VOICE_PYTHON_MINOR);
+add('Python', Boolean(python), 'narration-desktop', python ? `${python.version} (${python.path})`
+  : `not found; narration and desktop recording need Python 3.${MIN_PYTHON_MINOR} to 3.${MAX_VOICE_PYTHON_MINOR}`);
 add('Kokoro narration (default engine)', kokoroReady, 'narration', kokoroReady
-  ? 'am_michael voice, full-precision model'
-  : 'installs on the first narration: an isolated Python environment and a one-time 354 MB model download');
+  ? 'full-precision model with 54 voices' : 'installed by setup, or on the first narration');
+const checkReady = alignEnvReady() && checkModelPresent(CHECK_MODEL);
+add('Narration checking', checkReady, 'recommended', checkReady ? `speech recognition with ${CHECK_MODEL}` : 'installed by setup, or on the first check');
 const piperReady = fs.existsSync(venvBin(path.join(demoVideoHome(), '.demovideo_venv'), 'piper'));
 add('Piper narration (second engine)', piperReady, 'narration', piperReady
   ? 'installed' : 'installs when engine or fallbackEngine is "piper"');
 
-const voicesDir = path.join(demoVideoHome(), 'voices');
-const profiles = fs.existsSync(voicesDir) ? fs.readdirSync(voicesDir).filter((name) => fs.existsSync(path.join(voicesDir, name, 'profile.json'))) : [];
 const installedClones = Object.keys(CLONE_MODELS).filter((name) => cloneEnvReady(name));
 add('Voice cloning (optional)', true, 'optional', `${installedClones.length ? `installed: ${installedClones.join(', ')}` : 'not installed'}; `
-  + `${profiles.length} voice profile(s); ${hasNvidiaGpu() ? 'NVIDIA GPU found, so "auto" uses Qwen3-TTS' : 'no NVIDIA GPU, so "auto" uses NeuTTS Air on the CPU'}`);
+  + `${listVoiceProfiles().length} voice profile(s); ${hasNvidiaGpu() ? 'NVIDIA GPU found, so "auto" uses Qwen3-TTS' : 'no NVIDIA GPU, so "auto" uses NeuTTS Air on the CPU'}`);
 
 let devices = '';
-if (ffmpegPath && fs.existsSync(ffmpegPath)) {
+if (ffmpegReady) {
   try {
     devices = execFileSync(ffmpegPath, ['-hide_banner', '-devices'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (error) {
@@ -67,13 +71,23 @@ try {
 } catch {
   add('Free cache space', true, 'recommended', 'not measured');
 }
+try {
+  const changed = describeUserConfig().filter((setting) => setting.changed);
+  add('Your defaults', true, 'optional', changed.length ? changed.map(({ key, value }) => `${key} ${value}`).join(', ') : 'built-in values');
+} catch (error) {
+  add('Your defaults', false, 'required', error.message);
+}
 const update = updateCheckSummary();
 add('Up to date', update.passed, 'recommended', update.detail);
 
-const failedRequired = checks.filter((check) => check.level === 'required' && !check.passed);
+const passed = checks.every((check) => check.level !== 'required' || check.passed);
+// Ready means a narrated web video can be made now, without another download.
+const ready = passed && browserReady && kokoroReady;
+const next = ready ? null : `Run: ${setupCommand}`;
 if (process.argv.includes('--json')) {
-  console.log(JSON.stringify({ platform: process.platform, passed: failedRequired.length === 0, checks }, null, 2));
+  console.log(JSON.stringify({ platform: process.platform, passed, ready, next, checks }, null, 2));
 } else {
   for (const check of checks) console.log(`${check.passed ? 'PASS' : 'WARN'} ${check.name}: ${check.detail}`);
+  console.log(`\n${ready ? 'Demo Video Studio is ready.' : `Demo Video Studio is not ready yet. ${next}`}`);
 }
-if (failedRequired.length) process.exit(1);
+if (!passed) process.exitCode = 1;

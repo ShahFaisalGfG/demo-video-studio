@@ -10,10 +10,10 @@
 // Usage: node ~/.demo_video/scripts/generate-subtitles.mjs demo/output/<name>.srt part1.recording.json [...parts]
 //   [--per-step] [--max-words 8] [--max-line-chars 39]
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { demoVideoHome, projectCacheDir } from './lib/npm-env.mjs';
+import { narrationFingerprint } from './lib/user-config.mjs';
 import { groupCaptions, writeChapters, writeWords } from './lib/word-timings.mjs';
 
 const args = process.argv.slice(2);
@@ -56,7 +56,7 @@ for (const recordingPath of recordingPaths) {
   const name = path.basename(recordingPath).replace(/\.recording\.json$/, '');
   const cacheDir = path.join(cacheRoot, name);
   const { manifest, definitionHash } = JSON.parse(fs.readFileSync(path.join(cacheDir, 'narration-manifest.json'), 'utf-8'));
-  if (definitionHash !== crypto.createHash('sha256').update(fs.readFileSync(recordingPath)).digest('hex')) {
+  if (definitionHash !== narrationFingerprint(recordingPath)) {
     throw new Error('Captions for ' + recordingPath + ' are stale. Regenerate narration and recompile before exporting subtitles.');
   }
   const timingPath = path.join(cacheDir, 'timing.json');

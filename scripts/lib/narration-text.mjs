@@ -49,6 +49,9 @@ const WRITTEN_CONTACT = new RegExp('\\b(?:' + WRITTEN_ADDRESS + '|' + WRITTEN_HO
   + ')(?![\\w@-]|\\.[a-z0-9])', 'gi');
 const CONTACT_SYMBOLS = { '.': ' dot ', '@': ' at ', '-': ' dash ', '_': ' underscore ', '+': ' plus ', '%': ' percent ' };
 
+/** Longest sentence, in words, that the narration review accepts by default. */
+export const DEFAULT_MAX_SENTENCE_WORDS = 28;
+
 function escapePattern(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -103,7 +106,7 @@ function spellPlurals(text, dictionary) {
 
 function lintNarration(text, config) {
   const warnings = [];
-  const maxSentenceWords = config.maxSentenceWords ?? 28;
+  const maxSentenceWords = config.maxSentenceWords ?? DEFAULT_MAX_SENTENCE_WORDS;
   for (const sentence of text.split(/(?<=[.!?])\s+/)) {
     const words = sentence.trim().split(/\s+/).filter(Boolean);
     if (words.length > maxSentenceWords) {

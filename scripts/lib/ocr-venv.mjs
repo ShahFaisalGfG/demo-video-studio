@@ -7,5 +7,6 @@ export function ensureOcrPython() {
     imports: ['rapidocr_onnxruntime', 'PIL'],
     packages: ['rapidocr-onnxruntime==1.4.4', 'Pillow>=10,<12'],
     purpose: 'OCR evidence',
+    maxMinor: 12,
   });
 }

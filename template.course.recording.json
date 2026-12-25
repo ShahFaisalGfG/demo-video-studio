@@ -10,9 +10,6 @@
     "url": "REPLACE_WITH_LESSON_TITLE"
   },
   "narrationConfig": {
-    "engine": "kokoro",
-    "kokoroVoice": "am_michael",
-    "fallbackEngine": null,
     "strictNarration": true,
     "speed": 0.95,
     "pronunciations": {

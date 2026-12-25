@@ -1,17 +1,21 @@
+// Copies this skill into the skill folders of the agents on this computer. The updater runs it with --force --host <name>.
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { LEGACY_SKILL_ID, SKILL_ID, backupFolder, listBackups, skillHostRoots } from './lib/skill-hosts.mjs';
 
 const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const hostIndex = process.argv.indexOf('--host');
-const destinationIndex = process.argv.indexOf('--destination');
-const host = hostIndex >= 0 ? process.argv[hostIndex + 1] : 'all';
-const explicitDestination = destinationIndex >= 0 ? process.argv[destinationIndex + 1] : null;
-const force = process.argv.includes('--force');
 const roots = skillHostRoots();
-const hosts = host === 'all' ? Object.keys(roots) : [host];
-if (hosts.some((name) => !(name in roots))) throw new Error(`Unknown host ${host}. Use codex, claude, cursor, agents, or all.`);
+const HELP = `Usage: node install-skill.mjs [--host <name>] [--destination <skills folder>] [--force]
+
+Installs ${SKILL_ID} for each agent found on this computer: Claude Code (~/.claude), Codex (~/.codex), Cursor (~/.cursor),
+and agents that read ~/.agents.
+
+  --host <name>          install for one agent: ${Object.keys(roots).join(', ')}, or all four with "all"
+  --destination <path>   install into another skills folder
+  --force                replace an existing copy; the earlier one is kept in ~/.demo_video/backups`;
 
 /** Move a folder to a new path, copying it when the new path is on another drive. */
 function moveFolder(source, destination) {
@@ -63,18 +67,24 @@ function moveLegacyCopy(folder, backups) {
   console.log(`[install] ${LEGACY_SKILL_ID} is now ${SKILL_ID}; moved the earlier copy ${legacy} to ${backup}`);
 }
 
-/** Install into skillsFolder/demo-video-studio; with --force, the replaced copy moves to the backup folder. */
-function copySkill(skillsFolder) {
+/**
+ * Install into skillsFolder/demo-video-studio; with `force`, the replaced copy moves to the backup folder.
+ * Returns false when an existing copy was left in place.
+ */
+function copySkill(skillsFolder, force) {
   const folder = path.resolve(skillsFolder);
   const target = path.join(folder, SKILL_ID);
   const backups = backupFolder(folder);
   moveLeftoverBackups(folder, backups);
   if (target === skillRoot) {
     console.log(`[install] already installed at ${target}`);
-    return;
+    return true;
   }
   if (fs.existsSync(target)) {
-    if (!force) throw new Error(`${target} exists. Re-run with --force to replace it.`);
+    if (!force) {
+      console.error(`[install] kept the copy at ${target}. Run this again with --force to replace it.`);
+      return false;
+    }
     const backup = backupPath(backups, SKILL_ID);
     moveFolder(target, backup);
     console.log(`[install] preserved previous copy at ${backup}`);
@@ -86,10 +96,45 @@ function copySkill(skillsFolder) {
   });
   moveLegacyCopy(folder, backups);
   console.log(`[install] installed ${target}`);
+  return true;
 }
 
-if (explicitDestination) {
-  copySkill(explicitDestination);
-} else {
-  for (const name of hosts) copySkill(roots[name]);
+/** Skill folders to install into: the named one, or those of the agents whose own folder exists. */
+function targetFolders({ host, destination }) {
+  if (host !== undefined && destination !== undefined) throw new Error('Use --host or --destination, not both.');
+  if (destination !== undefined) return [destination];
+  if (host === 'all') return Object.values(roots);
+  if (host !== undefined) {
+    if (!Object.hasOwn(roots, host)) throw new Error(`Unknown host ${host}. Use ${Object.keys(roots).join(', ')}, or all.`);
+    return [roots[host]];
+  }
+  const found = Object.values(roots).filter((folder) => fs.existsSync(path.dirname(folder)));
+  if (!found.length) throw new Error(`No supported agent was found. Name one with --host ${Object.keys(roots).join('|')}, or give a skills folder with --destination.`);
+  return found;
+}
+
+/** Install into every folder; one that fails or keeps its copy does not stop the others. */
+function install(folders, force) {
+  let installed = 0;
+  let failed = false;
+  for (const folder of folders) {
+    try {
+      if (copySkill(folder, force)) installed += 1;
+    } catch (error) {
+      failed = true;
+      console.error(`[install] ${folder}: ${error.message}`);
+    }
+  }
+  if (installed && !force) console.log(`[install] next, ask your agent: "set up ${SKILL_ID}"`);
+  if (failed || !installed) process.exitCode = 1;
+}
+
+try {
+  const { values } = parseArgs({ options: { host: { type: 'string' }, destination: { type: 'string' }, force: { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' } } });
+  if (values.help) console.log(HELP);
+  else install(targetFolders(values), values.force);
+} catch (error) {
+  console.error(`[install] ${error.message}`);
+  process.exitCode = 1;
 }
