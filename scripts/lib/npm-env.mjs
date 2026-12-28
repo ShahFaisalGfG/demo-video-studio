@@ -73,13 +73,18 @@ function sameScripts(left, right) {
     && files.every((file) => fs.readFileSync(path.join(left, file)).equals(fs.readFileSync(path.join(right, file))));
 }
 
+/** The folder a path leads to: Node starts a script from its resolved path, while the home folder can be a link. */
+function resolvedFolder(folder) {
+  return fs.existsSync(folder) ? fs.realpathSync.native(folder) : path.resolve(folder);
+}
+
 /**
  * Copy the pipeline scripts in `source` to the isolated runtime. Returns "synced", "unchanged", or "isolated" when
  * `source` already is the runtime's copy.
  */
 export function syncScripts(source) {
   const target = runtimeScriptsDir();
-  if (path.resolve(source) === path.resolve(target)) return 'isolated';
+  if (resolvedFolder(source) === resolvedFolder(target)) return 'isolated';
   if (sameScripts(source, target)) return 'unchanged';
   fs.rmSync(target, { recursive: true, force: true });
   fs.cpSync(source, target, { recursive: true });

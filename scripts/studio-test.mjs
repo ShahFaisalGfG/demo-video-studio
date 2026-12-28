@@ -22,7 +22,7 @@ delete process.env.DEMO_BASE_URL;
 // Loaded after the home folder is set, because some paths are read on import.
 const { takeBaseUrl } = await import('./lib/base-url.mjs');
 const { CLONE_MODELS } = await import('./lib/clone-env.mjs');
-const { updateRuntimeManifest } = await import('./lib/npm-env.mjs');
+const { runtimeScriptsDir, syncScripts, updateRuntimeManifest } = await import('./lib/npm-env.mjs');
 const { explainFailure, planSetup, testDefinition } = await import('./lib/setup.mjs');
 const { describeUserConfig, narrationFingerprint, readUserConfig, resetUserConfig, setUserConfig, userConfigFile, withUserDefaults,
 } = await import('./lib/user-config.mjs');
@@ -237,6 +237,20 @@ function testPreview() {
   assert.equal(fs.readFileSync(output, 'utf8'), 'Hi there.');
 }
 
+/** Through a linked home folder, the runtime's scripts must still know they are the runtime's, or they start themselves again. */
+function testLinkedHome() {
+  const linked = path.join(root, 'linked-home');
+  fs.symlinkSync(home, linked, 'junction');
+  const resolved = fs.realpathSync.native(runtimeScriptsDir());
+  Object.assign(process.env, { HOME: linked, USERPROFILE: linked });
+  try {
+    assert.notEqual(runtimeScriptsDir(), resolved);
+    assert.equal(syncScripts(resolved), 'isolated');
+  } finally {
+    Object.assign(process.env, { HOME: home, USERPROFILE: home });
+  }
+}
+
 function testCloneSteps() {
   const profile = path.join(runtime, 'voices', 'my-voice');
   const clip = path.join(root, 'clip.wav');
@@ -322,6 +336,7 @@ try {
   await testVoices();
   installStubPackages();
   testPreview();
+  testLinkedHome();
   testCloneSteps();
   testInstaller();
   const definition = testDefinition('http://127.0.0.1:1');

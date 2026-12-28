@@ -38,6 +38,8 @@ Every `studio.mjs` command has `--help`, and `--json` for scripts and agents.
 - `install-skill.mjs --help` installed the skill, and `update-skill.mjs --help` ran an update.
 - Packages added by a new version were never installed when `~/.demo_video/package.json` already existed.
 - Installation failures printed a stack trace; they now give the reason.
+- Narration checking failed with `unexpected keyword argument 'metadata_errors'` on new installs, because a new PyAV release no longer fits faster-whisper. Setup now installs a version that does, and replaces the newer one.
+- Voice previews and cloning steps never finished when the home folder is a link to another place.
 - Kokoro setup failed when the first Python found was 3.14 or newer, even with a suitable version installed beside it.
 
 ---

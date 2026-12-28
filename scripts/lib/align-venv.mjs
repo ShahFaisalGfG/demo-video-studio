@@ -4,8 +4,10 @@ import { ensureVenv, venvPython, venvReady } from './python-venv.mjs';
 
 const VENV_DIR = path.join(demoVideoHome(), '.demovideo_align_venv');
 const SPEC = {
-  imports: ['faster_whisper'],
-  packages: ['faster-whisper>=1.1.0,<2'],
+  imports: ['faster_whisper', 'av'],
+  // faster-whisper opens audio with metadata_errors, which PyAV 19 no longer accepts; a newer PyAV is replaced in place.
+  packages: ['faster-whisper>=1.1.0,<2', 'av>=11,<19'],
+  check: "assert int(av.__version__.split('.')[0]) < 19",
   purpose: 'speech alignment',
 };
 
@@ -17,7 +19,7 @@ export function ensureAlignEnv() {
 }
 
 export function alignEnvReady() {
-  return venvReady(VENV_DIR, SPEC.imports);
+  return venvReady(VENV_DIR, SPEC.imports, SPEC.check);
 }
 
 export function alignPython() {
