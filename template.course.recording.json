@@ -1,11 +1,7 @@
 {
   "preset": "course-lesson",
+  "motion": "film",
   "url": "${DEMO_BASE_URL}",
-  "cursor": {
-    "style": "pointer",
-    "size": 40,
-    "motion": "human"
-  },
   "chrome": {
     "url": "REPLACE_WITH_LESSON_TITLE"
   },
@@ -44,23 +40,20 @@
           "selector": "REPLACE_WITH_SECTION_SELECTOR",
           "minVisibleRatio": 0.85
         }
-      ]
+      ],
+      "cue": "opening"
     },
     {
-      "action": "zoom",
+      "action": "spotlight",
       "selector": "REPLACE_WITH_SECTION_SELECTOR",
-      "scale": 1.4,
-      "duration": 700
-    },
-    {
-      "action": "wait",
-      "ms": 1200,
+      "camera": {
+        "scale": 1.35
+      },
       "narration": "Notice REPLACE_WITH_DETAIL before you continue."
     },
     {
-      "action": "zoom",
-      "scale": 1,
-      "duration": 700
+      "action": "camera",
+      "camera": "page"
     },
     {
       "action": "click",

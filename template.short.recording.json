@@ -1,13 +1,9 @@
 {
   "preset": "short-vertical",
+  "motion": "film",
   "url": "${DEMO_BASE_URL}",
   "stage": {
     "headline": "REPLACE_WITH_A_SHORT_PROMISE"
-  },
-  "cursor": {
-    "style": "pointer",
-    "size": 42,
-    "motion": "human"
   },
   "chrome": {
     "url": "REPLACE_WITH_PRODUCT_NAME"
@@ -39,19 +35,22 @@
       "action": "click",
       "selector": "REPLACE_WITH_STEP_ONE_SELECTOR",
       "zoom": 1.6,
-      "narration": "First, open REPLACE_WITH_SECTION."
+      "narration": "First, open REPLACE_WITH_SECTION.",
+      "cue": "open"
     },
     {
       "action": "click",
       "selector": "REPLACE_WITH_STEP_TWO_SELECTOR",
       "zoom": 1.6,
-      "narration": "Next, choose REPLACE_WITH_OPTION."
+      "narration": "Next, choose REPLACE_WITH_OPTION.",
+      "cue": "choose"
     },
     {
       "action": "click",
       "selector": "REPLACE_WITH_STEP_THREE_SELECTOR",
       "zoom": 1.6,
-      "narration": "Then select REPLACE_WITH_ACTION."
+      "narration": "Then select REPLACE_WITH_ACTION.",
+      "cue": "select"
     },
     {
       "action": "assert",

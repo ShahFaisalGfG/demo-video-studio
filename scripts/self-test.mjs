@@ -14,6 +14,7 @@ import { selectVoice } from './lib/voice-selection.mjs';
 import { disposeSynthesizer } from './lib/synthesize.mjs';
 import { HumanCursor, boxCenter, decodePng, humanPath, seededRandom } from './lib/human-cursor.mjs';
 import { alignEnvReady, alignPython } from './lib/align-venv.mjs';
+import { testFilm } from './film-test.mjs';
 import { licenseWarning, resolveCloneModel, voiceProfileDir } from './lib/clone-env.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-video-self-test-'));
@@ -273,6 +274,7 @@ try {
     execFileSync(process.execPath, [path.join(scriptsDir, 'verify-visual-evidence.mjs'), recorded.video,
       checks, path.join(root, 'visual-report.json')], { stdio: 'inherit' });
   }
+  await testFilm();
   console.log(`[self-test] passed on ${process.platform}; encoder probe selected ${encoder.name}.`);
 } finally {
   await new Promise((resolve) => server.close(resolve));

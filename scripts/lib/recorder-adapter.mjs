@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { hideCursor, recordPage, showCursor } from 'testreel';
 import { HumanCursor, POINTER_ACTIONS, boxCenter, cursorSettings } from './human-cursor.mjs';
 import { watchTestreelFailures } from './testreel-failures.mjs';
-import { applyRecordingPreset } from './presets.mjs';
+import { applyRecordingPreset, readDefinition } from './presets.mjs';
 import { capturePathFor, renderStage, sharpCaptureBlocker, stageLayout, startCapture } from './sharp-capture.mjs';
 
 const RECORDING_FILES = new Set(['.webm', '.mp4', '.mkv', '.gif', '.png', '.json']);
@@ -19,7 +19,7 @@ function cleanOutput(outputDir) {
   }
 }
 
-function resolveVars(value) {
+export function resolveVars(value) {
   if (typeof value !== 'string') return value;
   return value.replace(/\$\{?([A-Z0-9_]+)\}?/g, (_, variable) => process.env[variable] ?? '');
 }
@@ -42,7 +42,7 @@ async function prepareSelector(page, selector, step) {
   return target;
 }
 
-async function assertStep(page, step) {
+export async function assertStep(page, step) {
   const target = locator(page, step.selector);
   if (step.kind === 'count') {
     const count = await page.locator(resolveVars(step.selector)).count();
@@ -74,7 +74,7 @@ async function assertStep(page, step) {
   }
 }
 
-async function conditionMatches(page, condition) {
+export async function conditionMatches(page, condition) {
   const target = locator(page, condition.selector);
   let matched;
   if (condition.state === 'attached') matched = (await target.count()) > 0;
@@ -86,7 +86,7 @@ async function conditionMatches(page, condition) {
   return condition.not ? !matched : matched;
 }
 
-async function waitBeforeStep(page, step) {
+export async function waitBeforeStep(page, step) {
   if (!step.waitFor) return;
   if (step.waitFor === 'networkidle') {
     await page.waitForLoadState('networkidle', { timeout: step.timeout ?? 5000 });
@@ -223,10 +223,65 @@ async function executeStep(recorder, step, cursor) {
   }
 }
 
+/** Browser context options every recording of a definition uses. */
+export function contextOptions(definition, state) {
+  return {
+    viewport: definition.viewport,
+    colorScheme: definition.colorScheme ?? 'light',
+    locale: definition.locale,
+    timezoneId: definition.timezoneId,
+    storageState: state,
+    extraHTTPHeaders: definition.headers,
+  };
+}
+
+/**
+ * The sign-in state a recording starts from: the saved state, after the definition's off-camera setup steps when it has
+ * any. Returns the state and the scroll position the setup ended at.
+ */
+export async function prepareState(browser, definition) {
+  const candidate = definition.storageState ? path.resolve(resolveVars(definition.storageState)) : undefined;
+  const state = candidate && fs.existsSync(candidate) ? candidate : undefined;
+  if (!definition.setup) return { state, setupScroll: null };
+  const setupContext = await browser.newContext(contextOptions(definition, state));
+  try {
+    if (definition.cookies?.length) await setupContext.addCookies(definition.cookies);
+    const setupPage = await setupContext.newPage();
+    await setupPage.goto(resolveVars(definition.setup.url ?? definition.url), { waitUntil: 'load', timeout: 20_000 });
+    if (definition.localStorage && Object.keys(definition.localStorage).length) {
+      await setupPage.evaluate((entries) => {
+        for (const [key, value] of Object.entries(entries)) localStorage.setItem(key, value);
+      }, definition.localStorage);
+      await setupPage.reload({ waitUntil: 'load', timeout: 20_000 });
+    }
+    for (const step of definition.setup.steps ?? []) await setupStep(setupPage, step);
+    const setupScroll = await setupPage.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+    return { state: await setupContext.storageState(), setupScroll };
+  } finally {
+    await setupContext.close();
+  }
+}
+
+/** Open the page a recording starts on: local storage, the address, the scroll position of the setup, and the ready selector. */
+export async function openTarget(page, definition, setupScroll) {
+  if (!definition.setup && definition.localStorage && Object.keys(definition.localStorage).length) {
+    await page.goto(resolveVars(definition.url), { waitUntil: 'commit', timeout: 20_000 });
+    await page.evaluate((entries) => {
+      for (const [key, value] of Object.entries(entries)) localStorage.setItem(key, value);
+    }, definition.localStorage);
+    await page.reload({ waitUntil: 'load', timeout: 20_000 });
+  } else {
+    await page.goto(resolveVars(definition.url), { waitUntil: 'load', timeout: 20_000 });
+  }
+  if (setupScroll) await page.evaluate((position) => window.scrollTo(position.x, position.y), setupScroll);
+  if (definition.waitForSelector) {
+    await page.locator(resolveVars(definition.waitForSelector)).first().waitFor({ state: 'visible', timeout: 10_000 });
+  }
+}
+
 export async function recordDefinition(definitionPath, options = {}) {
-  const definition = applyRecordingPreset(typeof definitionPath === 'string'
-    ? JSON.parse(fs.readFileSync(definitionPath, 'utf8'))
-    : structuredClone(definitionPath));
+  const definition = typeof definitionPath === 'string'
+    ? readDefinition(definitionPath) : applyRecordingPreset(structuredClone(definitionPath));
   const outputDir = options.outputDir ?? './testreel-output';
   fs.mkdirSync(outputDir, { recursive: true });
   if (options.clean) cleanOutput(outputDir);
@@ -248,43 +303,14 @@ export async function recordDefinition(definitionPath, options = {}) {
     console.log(`[recorder] standard capture: ${sharpBlocker}.`);
   }
   const browser = await chromium.launch({ headless: options.headless ?? true });
-  const stateCandidate = definition.storageState ? path.resolve(resolveVars(definition.storageState)) : undefined;
-  let state = stateCandidate && fs.existsSync(stateCandidate) ? stateCandidate : undefined;
-  let setupScroll = null;
   try {
-    if (definition.setup) {
-      const setupContext = await browser.newContext({
-        viewport: definition.viewport,
-        colorScheme: definition.colorScheme,
-        storageState: state,
-        extraHTTPHeaders: definition.headers,
-      });
-      try {
-        if (definition.cookies?.length) await setupContext.addCookies(definition.cookies);
-        const setupPage = await setupContext.newPage();
-        await setupPage.goto(resolveVars(definition.setup.url ?? definition.url), { waitUntil: 'load', timeout: 20_000 });
-        if (definition.localStorage && Object.keys(definition.localStorage).length) {
-          await setupPage.evaluate((entries) => {
-            for (const [key, value] of Object.entries(entries)) localStorage.setItem(key, value);
-          }, definition.localStorage);
-          await setupPage.reload({ waitUntil: 'load', timeout: 20_000 });
-        }
-        for (const step of definition.setup.steps ?? []) await setupStep(setupPage, step);
-        setupScroll = await setupPage.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
-        state = await setupContext.storageState();
-      } finally {
-        await setupContext.close();
-      }
-    }
-
+    const { state, setupScroll } = await prepareState(browser, definition);
     const viewport = definition.viewport ?? { width: 1280, height: 720 };
     const name = path.basename(typeof definitionPath === 'string' ? definitionPath : 'recording', '.json');
     // Sharp capture renders the same CSS layout at the scale that fills the stage, so text is drawn at output size.
     const context = await browser.newContext({
+      ...contextOptions(definition, state),
       viewport,
-      colorScheme: definition.colorScheme ?? 'light',
-      storageState: state,
-      extraHTTPHeaders: definition.headers,
       ...(sharp ? { deviceScaleFactor: layout.scale } : { recordVideo: { dir: outputDir, size: viewport } }),
     });
     const stagePng = sharp ? await renderStage(browser, layout, path.join(outputDir, `${name}-stage.png`)) : null;
@@ -293,21 +319,7 @@ export async function recordDefinition(definitionPath, options = {}) {
     const videoStartedAt = Date.now();
     const page = await context.newPage();
     const cursor = cursorMode.human ? new HumanCursor(page, viewport, definition.steps, cursorMode.options) : null;
-    if (!definition.setup && definition.localStorage && Object.keys(definition.localStorage).length) {
-      await page.goto(resolveVars(definition.url), { waitUntil: 'commit', timeout: 20_000 });
-      await page.evaluate((entries) => {
-        for (const [key, value] of Object.entries(entries)) localStorage.setItem(key, value);
-      }, definition.localStorage);
-      await page.reload({ waitUntil: 'load', timeout: 20_000 });
-    } else {
-      await page.goto(resolveVars(definition.url), { waitUntil: 'load', timeout: 20_000 });
-    }
-    if (setupScroll) await page.evaluate((position) => window.scrollTo(position.x, position.y), setupScroll);
-    if (definition.waitForSelector) {
-      await page.locator(resolveVars(definition.waitForSelector)).first().waitFor({
-        state: 'visible', timeout: 10_000,
-      });
-    }
+    await openTarget(page, definition, setupScroll);
     // testreel's recorder runs the actions; with sharp capture it gets a stand-in video and draws nothing itself.
     const capturePath = sharp ? capturePathFor(outputDir, name) : null;
     if (sharp) page.video = () => ({ saveAs: async () => {}, delete: async () => {}, path: async () => capturePath });

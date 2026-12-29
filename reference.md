@@ -86,6 +86,8 @@ flowchart LR
  I --> J[demo/output/&lt;name&gt;.mp4]
 ```
 
+Definitions with `"motion": "film"` take another way through `compile-video.mjs`: the page is filmed as still pictures (`film-capture.mjs`), the narration's word times place every movement (`film-schedule.mjs`), and each frame is drawn in the isolated Chromium (`film-compositor.mjs`). The take is kept in the project's cache until its page, selectors, or steps change. See [references/film.md](references/film.md).
+
 ## Recording definition schema
 
 Only `url` and `steps` are required by the owned recorder adapter. `narration` is a pipeline field used for audio, timing, and captions.
@@ -93,6 +95,10 @@ Only `url` and `steps` are required by the owned recorder adapter. `narration` i
 Root-level options worth knowing (full list at `node_modules/testreel/dist/docs/recording-definitions.md` once installed): `viewport`, `outputSize`, `outputFormat` (`mp4`/`gif`/`webm`), `colorScheme`, `speed`, `cursor` (style/size/color), `chrome` (macOS-style window chrome), `background` (padding/color/gradient), `storageState`/`cookies`/`localStorage`/`setup` (auth flows).
 
 Pipeline options:
+
+- `motion: "film"` films the page once and draws pointer, camera, and window afterwards; `film` holds its settings. See [references/film.md](references/film.md).
+- `extends` names a JSON file whose fields fill what the definition leaves out, for settings that several definitions share. A change in that file makes narration and evidence stale like a change in the definition.
+- `locale` and `timezoneId` set the language and the time zone of the browser.
 
 - `preset` fills the viewport, output size, and stage for a kind of video; see [references/creator.md](references/creator.md). Fields the definition sets win.
 - `stage.headline` draws a headline above the window on tall and square outputs.
@@ -106,18 +112,19 @@ The starter definition uses these presentation settings:
 
 | Setting | Default | Purpose |
 |---|---|---|
+| Movement | Film mode, 60 frames a second | Pointer, camera, and scroll start and stop softly, and a zoom stays sharp |
 | Browser viewport | `1920x1080` | Captures dense application screens without cramped controls |
 | Output | `2560x1440` | Produces a crisp QHD master for client delivery |
 | Background | `#0b1020` with 32 px padding | Frames the product as a presentation rather than a raw capture |
 | Corners | 16 px | Separates the application window from the stage |
 | Window chrome | Descriptive title | Keeps context visible without exposing a long URL |
-| Cursor | Pointer at size 42, human motion | Makes interactions easy to follow at QHD resolution and moves like a hand |
+| Pointer | Size 28 in page pixels, with a rest before each click | Easy to follow at QHD resolution without covering the page |
 | Encoder | `libx264` | Preserves small interface text and gradients consistently |
 | Focus zoom | 1.3x to 1.5x | Directs attention to controls and results before returning to 1x |
 
 Adjust the viewport when the product layout requires another breakpoint, but retain the stage, border, cursor, focus motion, and QHD master unless the user requests another visual format.
 
-Step actions: `wait`, `click`, `clickResponse`, `type`, `fill`, `clear`, `upload`, `check`, `uncheck`, `select`, `scroll`, `hover`, `keyboard`, `navigate`, `screenshot`, `zoom`, `waitForNetwork`, `assert`, and `if`, plus `hideCursor`/`showCursor`. `selector` accepts any Playwright selector (CSS, `text=`, `role=`, XPath).
+Step actions: `wait`, `click`, `clickResponse`, `type`, `fill`, `clear`, `upload`, `check`, `uncheck`, `select`, `scroll`, `hover`, `keyboard`, `navigate`, `screenshot`, `zoom`, `waitForNetwork`, `assert`, and `if`, plus `hideCursor`/`showCursor`, and `point`, `camera`, and `spotlight` in film mode. Outside film mode, `scroll` moves the window; film mode also scrolls inside a container. `selector` accepts any Playwright selector (CSS, `text=`, `role=`, XPath).
 
 `upload` is implemented by the owned recorder adapter. It accepts `selector` for an `<input type="file">`, `files` as one absolute path or an array of absolute paths, and an optional `visualSelector` for the visible Choose file button or dropzone. The input may be hidden; the action waits for it to be attached, animates the cursor and ripple over `visualSelector`, then calls Playwright `setInputFiles`. Example:
 
@@ -431,7 +438,7 @@ Run the disposable self-test after editing scripts:
 node "$HOME/.demo_video/scripts/self-test.mjs" --with-ocr
 ```
 
-It exercises the owned adapter, state assertions, conditional actions, pronunciation processing, automatic encoder probing, H.264 GOP patching, and OCR evidence without touching a target project. `.github/workflows/ci.yml` runs the main suite on Windows, macOS, and Linux and runs the OCR gate on Windows. Hardware availability differs across hosted runners, so `auto` must pass by selecting a working hardware encoder or its tested `libx264` fallback.
+It exercises film mode, the owned adapter, state assertions, conditional actions, pronunciation processing, automatic encoder probing, H.264 GOP patching, and OCR evidence without touching a target project. `.github/workflows/ci.yml` runs the main suite on Windows, macOS, and Linux and runs the OCR gate on Windows. Hardware availability differs across hosted runners, so `auto` must pass by selecting a working hardware encoder or its tested `libx264` fallback.
 
 `${VAR}` substitution works in any string value (testreel resolves these at load time), so `"url": "${DEMO_BASE_URL}"` works across dev/CI/staging without editing the file. Pass the address with `--base-url <url>` to `verify-steps.mjs`, `generate-narration.mjs`, `compile-video.mjs`, or `record-video.mjs`, or set the variable in the environment; the option wins.
 

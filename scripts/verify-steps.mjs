@@ -27,9 +27,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { browsersDir, demoVideoHome, projectCacheDir } from './lib/npm-env.mjs';
-import { applyRecordingPreset } from './lib/presets.mjs';
+import { definitionHash, readDefinition } from './lib/presets.mjs';
 import { takeBaseUrl } from './lib/base-url.mjs';
 
 process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH ?? browsersDir(demoVideoHome());
@@ -48,8 +47,8 @@ function resolveVars(value) {
   return value.replace(/\$\{?([A-Z0-9_]+)\}?/g, (_, v) => process.env[v] ?? '');
 }
 
-// A preset fills the fields the definition leaves out, so every later step sees the same viewport and stage.
-const def = applyRecordingPreset(JSON.parse(fs.readFileSync(inputPath, 'utf-8')));
+// A shared file and a preset fill the fields the definition leaves out, so every later step sees the same viewport and stage.
+const def = readDefinition(inputPath);
 const name = inputPath.split(/[\\/]/).pop().replace(/\.recording\.json$/, '');
 await ensureAuthState(def);
 
@@ -131,7 +130,8 @@ async function runStep(step, idx, label) {
         await page.locator(resolveVars(step.waitFor)).first().waitFor({ state: 'visible', timeout: step.timeout ?? 5000 });
       }
     }
-    if (sel && ['click', 'type', 'fill', 'clear', 'select', 'hover', 'zoom', 'check', 'uncheck', 'clickResponse'].includes(step.action)) {
+    if (sel && ['click', 'type', 'fill', 'clear', 'select', 'hover', 'zoom', 'check', 'uncheck', 'clickResponse',
+      'point', 'camera', 'spotlight'].includes(step.action)) {
       const locator = page.locator(sel).first();
       await locator.waitFor({ state: 'attached', timeout: step.timeout ?? 8000 });
       // demo-video patches testreel 0.2.0 to do this before selector actions. Mirror
@@ -251,6 +251,7 @@ async function runStep(step, idx, label) {
         await page.locator(sel).first().selectOption(step.value);
         break;
       case 'hover':
+      case 'point':
         await page.locator(sel).first().hover();
         break;
       case 'keyboard':
@@ -271,6 +272,14 @@ async function runStep(step, idx, label) {
         });
         break;
       case 'scroll': {
+        if (step.to || sel) {
+          // Film mode scrolls to an element, or inside a container.
+          const target = page.locator(step.to ? resolveVars(step.to) : sel).first();
+          await target.waitFor({ state: 'attached', timeout: step.timeout ?? 8000 });
+          if (step.to) await target.scrollIntoViewIfNeeded();
+          else await target.evaluate((element, by) => element.scrollBy(by), { left: step.x ?? 0, top: step.y ?? 0 });
+          break;
+        }
         const before = await page.evaluate(() => ({ y: window.scrollY, max: document.documentElement.scrollHeight - window.innerHeight }));
         await page.evaluate(({ x, y }) => window.scrollBy(x ?? 0, y ?? 0), { x: step.x, y: step.y });
         await page.waitForTimeout(150);
@@ -281,6 +290,8 @@ async function runStep(step, idx, label) {
         break;
       }
       case 'zoom':
+      case 'camera':
+      case 'spotlight':
       case 'screenshot':
       case 'hideCursor':
       case 'showCursor':
@@ -417,7 +428,7 @@ if (def.evidence?.length) {
   const reportPath = path.join(projectCacheDir(demoVideoHome()), name, 'evidence-report.json');
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   fs.writeFileSync(reportPath, JSON.stringify({
-    definitionHash: crypto.createHash('sha256').update(fs.readFileSync(inputPath)).digest('hex'),
+    definitionHash: definitionHash(inputPath),
     createdAt: new Date().toISOString(),
     passed: evidenceResults.every((entry) => entry.passed),
     evidence: evidenceResults,

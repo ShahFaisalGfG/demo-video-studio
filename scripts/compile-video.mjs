@@ -28,6 +28,7 @@ import { masterAudio } from './lib/audio-mastering.mjs';
 import { ensureDeglitchEnv } from './lib/desktop-venv.mjs';
 import { watchTestreelFailures } from './lib/testreel-failures.mjs';
 import { takeBaseUrl } from './lib/base-url.mjs';
+import { definitionHash } from './lib/presets.mjs';
 import { narrationFingerprint } from './lib/user-config.mjs';
 
 const ffprobePath = ffprobeStatic.path;
@@ -60,20 +61,24 @@ if (!fs.existsSync(resolvedPath) || !fs.existsSync(manifestPath)) {
 }
 
 const resolvedDef = JSON.parse(fs.readFileSync(resolvedPath, 'utf-8'));
-const { manifest, definitionHash: narrationHash } = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+const narrationManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+const { manifest, definitionHash: narrationHash } = narrationManifest;
 if (narrationHash !== narrationFingerprint(inputPath)) {
   throw new Error('Narration is stale: the definition or your default settings changed since it was made. '
     + 'Run generate-narration.mjs for this definition again.');
 }
 const desktopCapture = resolvedDef.capture?.type === 'desktop';
+const filmMode = resolvedDef.motion === 'film';
+if (filmMode && reuseVideoPath) {
+  throw new Error('--reuse-video is not for film mode: it keeps the take by itself and fits the picture to the new voice.');
+}
 if (resolvedDef.quality?.requireEvidence === true) {
   const reportPath = path.join(cacheDir, 'evidence-report.json');
   if (!fs.existsSync(reportPath)) {
     throw new Error(`Evidence is required but ${reportPath} is missing. Run verify-steps.mjs first.`);
   }
   const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-  const definitionHash = crypto.createHash('sha256').update(fs.readFileSync(inputPath)).digest('hex');
-  if (!report.passed || report.definitionHash !== definitionHash) {
+  if (!report.passed || report.definitionHash !== definitionHash(inputPath)) {
     throw new Error('Evidence report failed or belongs to a different recording definition. Run verification again.');
   }
   console.log(`[${name}] evidence report passed (${report.evidence.length} item(s)).`);
@@ -92,7 +97,7 @@ function visualDefinition(value) {
 
 let automaticReusePath = null;
 let visualCachePath = null;
-if (!reuseVideoPath && resolvedDef.quality?.cacheVisualCapture === true) {
+if (!reuseVideoPath && !filmMode && resolvedDef.quality?.cacheVisualCapture === true) {
   const visualHash = crypto.createHash('sha256')
     .update(JSON.stringify(visualDefinition(resolvedDef)))
     .digest('hex')
@@ -126,6 +131,45 @@ function leadingNarrationSilenceMs(entries) {
   return total;
 }
 
+/**
+ * Film mode: film the page unless the take still matches, fit the movement to the narration, and draw the clip. The
+ * silences of the manifest follow the plan, so the sound track and the captions use the same times.
+ */
+async function drawFilm() {
+  const { takeFor } = await import('./lib/film-assemble.mjs');
+  const { checkClip, checkTimeline } = await import('./lib/film-check.mjs');
+  const { openFilmRenderer } = await import('./lib/film-render.mjs');
+  const { scheduleTake } = await import('./lib/film-schedule.mjs');
+  const { take, recorded } = await takeFor(resolvedDef, path.join(cacheDir, 'take'));
+  console.log(`[${name}] ${recorded ? 'filmed' : 'reusing the unchanged take:'} ${take.plates.length} pictures.`);
+  const narrated = manifest.filter((entry) => entry.narrated);
+  const timeline = scheduleTake(take, resolvedDef, narrated.length ? { voice: { parts: narrated } } : {});
+  const output = path.join(cacheDir, 'video', `${name}-film.mkv`);
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  const renderer = await openFilmRenderer(timeline.layout.size);
+  try {
+    await renderer.clip(take, timeline, resolvedDef.film, output);
+  } finally {
+    await renderer.close();
+  }
+  const checks = [checkTimeline(timeline), await checkClip(output, timeline)];
+  const problems = [...timeline.warnings, ...checks.flatMap((check) => check.problems)];
+  for (const problem of problems) console.warn(`[${name}] ⚠️  ${problem}`);
+  if (checks.every((check) => check.passed)) console.log(`[${name}] motion check passed.`);
+  let heard = 0;
+  let last = null;
+  for (const entry of manifest) {
+    Object.assign(entry, { leadSilenceMs: 0, trailSilenceMs: 0 });
+    if (!entry.narrated) continue;
+    entry.leadSilenceMs = Math.round(timeline.voice[narrated.indexOf(entry)].at - heard);
+    heard += entry.leadSilenceMs + entry.durationMs;
+    last = entry;
+  }
+  if (last) last.trailSilenceMs = Math.max(0, Math.round(timeline.durationMs - heard));
+  fs.writeFileSync(manifestPath, JSON.stringify(narrationManifest, null, 2));
+  return output;
+}
+
 /** Replace repaint flashes and returning jumps in a capture (opt-in quality.deglitch). */
 function removeCaptureGlitches(source) {
   const info = JSON.parse(execFileSync(ffprobePath, ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
@@ -148,7 +192,7 @@ function resolveVars(value) {
 // Preflight checks the target URL before
 // spending time launching a browser against it. ---
 const targetUrl = resolveVars(resolvedDef.url);
-if (!desktopCapture && !reuseVideoPath && !automaticReusePath) {
+if (!desktopCapture && !filmMode && !reuseVideoPath && !automaticReusePath) {
   await ensureAuthState(resolvedDef);
   try {
     const res = await fetch(targetUrl, { method: 'GET' });
@@ -185,14 +229,15 @@ console.log(reuseVideoPath
   ? `[${name}] reusing previously verified silent video ${reuseVideoPath}`
   : automaticReusePath
     ? `[${name}] reusing cached visual capture ${automaticReusePath}`
-  : `[${name}] recording with ${desktopCapture ? 'native desktop adapter' :
+  : `[${name}] recording with ${filmMode ? 'film mode' : desktopCapture ? 'native desktop adapter' :
     resolvedDef.quality?.recorder === 'testreel-legacy' ? 'legacy testreel' : 'owned browser adapter'}...`);
 const videoOutDir = path.join(cacheDir, 'video');
 let videoPath = reuseVideoPath ? path.resolve(reuseVideoPath) : automaticReusePath;
 const recordedFresh = !videoPath;
 try {
   if (!videoPath) {
-    if (desktopCapture) {
+    if (filmMode) videoPath = await drawFilm();
+    else if (desktopCapture) {
       const { recordDesktop } = await import('./lib/desktop-recorder.mjs');
       ({ video: videoPath } = await recordDesktop(resolvedPath, path.join(videoOutDir, `${name}-desktop.mp4`)));
     } else if (resolvedDef.quality?.recorder === 'testreel-legacy') {
@@ -313,7 +358,7 @@ const finalTrackPath = audioMasteringEnabled ? masteredTrackPath : trackPath;
 // them here. Detection uses central-region edge density rather than pixel color, so it works
 // for both light and dark applications.
 const qualityCfg = resolvedDef.quality ?? {};
-const trimLeadingLoading = qualityCfg.trimLeadingLoading !== false;
+const trimLeadingLoading = !filmMode && qualityCfg.trimLeadingLoading !== false;
 const explicitTrimMs = qualityCfg.trimLeadingMs;
 if (explicitTrimMs !== undefined && (!Number.isFinite(explicitTrimMs) || explicitTrimMs < 0)) {
   throw new Error('quality.trimLeadingMs must be a non-negative number when supplied.');

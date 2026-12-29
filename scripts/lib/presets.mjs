@@ -6,6 +6,10 @@
 // YouTube plays back near -14 LUFS, Shorts and Reels run up to 3 minutes, Udemy wants audio on both channels,
 // and App Store previews are 15 to 30 seconds at 886x1920 without zooms.
 
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
 const DARK_STAGE = { color: '#0b1020', borderRadius: 16, padding: 32 };
 
 export const PRESETS = {
@@ -92,6 +96,31 @@ export function presetFor(name) {
 /** A recording definition with its preset's recording defaults filled in (unchanged when it names no preset). */
 export function applyRecordingPreset(definition) {
   return definition.preset ? fillDefaults(definition, presetFor(definition.preset).recording) : definition;
+}
+
+/** The definition file and the files it extends, nearest first. */
+function definitionFiles(file) {
+  const files = [];
+  for (let next = path.resolve(file); next;) {
+    if (files.some((known) => known.file === next)) throw new Error(`${next} extends itself.`);
+    const source = fs.readFileSync(next);
+    const definition = JSON.parse(source.toString('utf8'));
+    files.push({ file: next, source, definition });
+    next = definition.extends ? path.resolve(path.dirname(next), definition.extends) : null;
+  }
+  return files;
+}
+
+/** Read a recording definition with the settings of the file it `extends` and of its preset filled in. */
+export function readDefinition(file) {
+  const [{ definition }, ...shared] = definitionFiles(file);
+  const { extends: _, ...filled } = shared.reduce((result, base) => fillDefaults(result, base.definition), definition);
+  return applyRecordingPreset(filled);
+}
+
+/** SHA-256 of a definition file, the files it extends, and `extra`; of a file alone, its own SHA-256. */
+export function definitionHash(file, extra = '') {
+  return definitionFiles(file).reduce((hash, { source }) => hash.update(source), crypto.createHash('sha256')).update(extra).digest('hex');
 }
 
 /** A delivery specification with its preset's delivery defaults filled in (unchanged when it names no preset). */

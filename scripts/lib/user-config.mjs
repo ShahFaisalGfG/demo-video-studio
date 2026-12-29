@@ -4,13 +4,13 @@
 // it: see withUserDefaults. Settings that belong to one video (pronunciations, silences, local model files, voice
 // candidates, kokoroLang, piperSpeaker) are not offered here.
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CLONE_MODEL_NAMES, readVoiceProfile, voiceProfileDir } from './clone-env.mjs';
 import { DEFAULT_KOKORO_PRECISION, DEFAULT_KOKORO_VOICE, KOKORO_MODELS, KOKORO_VOICES } from './kokoro-env.mjs';
 import { DEFAULT_MAX_SENTENCE_WORDS } from './narration-text.mjs';
 import { demoVideoHome } from './npm-env.mjs';
+import { definitionHash, readDefinition } from './presets.mjs';
 import { DEFAULT_ENGINE, DEFAULT_PIPER_VOICE, ENGINES } from './synthesize.mjs';
 
 export const DEFAULT_BUFFER_MS = 450;
@@ -183,14 +183,11 @@ export function withUserDefaults(narration = {}, user = readUserConfig()) {
 
 /**
  * Fingerprint of a recording definition and the user defaults that apply to it. Narration made under other settings
- * is stale. A default the video overrides does not count, and without user defaults this is the file's own SHA-256.
+ * is stale. A default the video overrides does not count, and without user defaults this is the `definitionHash`.
  */
 export function narrationFingerprint(definitionPath, user = readUserConfig()) {
-  const source = fs.readFileSync(definitionPath);
-  const hash = crypto.createHash('sha256').update(source);
-  const own = JSON.parse(source.toString('utf8')).narrationConfig ?? {};
+  const own = readDefinition(definitionPath).narrationConfig ?? {};
   const applied = Object.entries(withUserDefaults(own, user)).filter(([key]) => !(key in own))
     .sort(([left], [right]) => left.localeCompare(right));
-  if (applied.length) hash.update(JSON.stringify(applied));
-  return hash.digest('hex');
+  return definitionHash(definitionPath, applied.length ? JSON.stringify(applied) : '');
 }

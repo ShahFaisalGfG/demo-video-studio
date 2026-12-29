@@ -19,7 +19,7 @@ import { prepareNarration } from './lib/narration-text.mjs';
 import { alignWords } from './lib/word-timings.mjs';
 import { selectVoice } from './lib/voice-selection.mjs';
 import { HUMAN_REACH_EXTRA_MS, POINTER_ACTIONS, cursorSettings } from './lib/human-cursor.mjs';
-import { applyRecordingPreset } from './lib/presets.mjs';
+import { readDefinition } from './lib/presets.mjs';
 import { takeBaseUrl } from './lib/base-url.mjs';
 import { DEFAULT_BUFFER_MS, narrationFingerprint, readUserConfig, withUserDefaults } from './lib/user-config.mjs';
 
@@ -34,8 +34,8 @@ if (!inputPath) {
 }
 
 const name = path.basename(inputPath).replace(/\.recording\.json$/, '');
-// A preset fills the fields the definition leaves out, so every later step sees the same viewport and stage.
-const def = applyRecordingPreset(JSON.parse(fs.readFileSync(inputPath, 'utf-8')));
+// A shared file and a preset fill the fields the definition leaves out, so every later step sees the same viewport and stage.
+const def = readDefinition(inputPath);
 // The user's defaults fill what the video's narrationConfig leaves out, and count toward the staleness check.
 const userConfig = readUserConfig();
 const definitionHash = narrationFingerprint(inputPath, userConfig);

@@ -17,7 +17,7 @@ A smaller CSS page renders the same interface larger on screen, which is how scr
 
 ## Vertical and square videos
 
-Tall and square outputs are recorded natively: the stage places the browser window between a headline band at the top and a caption band at the bottom, so nothing important sits under TikTok, Shorts, or Reels buttons (about the top 15% and the bottom 25% of the frame). Set the headline with `"stage": { "headline": "Export a report in 10 seconds" }`, a short promise of the outcome.
+Tall and square outputs are recorded natively: the stage places the browser window between a headline band at the top and a caption band at the bottom, so nothing important sits under TikTok, Shorts, or Reels buttons (about the top 15% and the bottom 25% of the frame). In film mode the headline and the window stand still while the camera moves inside the window. Set the headline with `"stage": { "headline": "Export a report in 10 seconds" }`, a short promise of the outcome.
 
 For these formats:
 

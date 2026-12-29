@@ -24,6 +24,17 @@ function enabled(option) {
   return option === true || (isObject(option) && option.enabled !== false);
 }
 
+/** What a definition puts around the page: background, window bar, headline, and the shares kept clear above and below. */
+export function stageParts(definition, output) {
+  const background = enabled(definition.background) ? (isObject(definition.background) ? definition.background : {}) : null;
+  const chrome = enabled(definition.chrome) ? (isObject(definition.chrome) ? definition.chrome : {}) : null;
+  const portrait = output.height > output.width * 1.3;
+  const squareish = !portrait && output.height > output.width * 0.85;
+  const band = !background ? { top: 0, bottom: 0 }
+    : portrait ? { top: 0.17, bottom: 0.26 } : squareish ? { top: 0.1, bottom: 0.16 } : { top: 0, bottom: 0 };
+  return { background, chrome, band, headline: definition.stage?.headline ? String(definition.stage.headline) : null };
+}
+
 /**
  * Lay out the stage for a definition: the output size, the scale that maps CSS pixels to output pixels, and the
  * content box the page fills. Padding, corner radius, and the window bar are CSS pixels, so they scale with the
@@ -33,15 +44,10 @@ function enabled(option) {
 export function stageLayout(definition) {
   const viewport = definition.viewport ?? { width: 1280, height: 720 };
   const output = definition.outputSize ?? viewport;
-  const background = enabled(definition.background) ? (isObject(definition.background) ? definition.background : {}) : null;
-  const chrome = enabled(definition.chrome) ? (isObject(definition.chrome) ? definition.chrome : {}) : null;
+  const { background, chrome, band, headline } = stageParts(definition, output);
   const padding = background ? background.padding ?? 60 : 0;
   const radius = background ? background.borderRadius ?? 12 : 0;
   const titleBar = chrome ? chrome.titleBarHeight ?? 38 : 0;
-  const portrait = output.height > output.width * 1.3;
-  const squareish = !portrait && output.height > output.width * 0.85;
-  const band = !background ? { top: 0, bottom: 0 }
-    : portrait ? { top: 0.17, bottom: 0.26 } : squareish ? { top: 0.1, bottom: 0.16 } : { top: 0, bottom: 0 };
   const availableHeight = output.height * (1 - band.top - band.bottom);
   const scale = Math.min(output.width / (viewport.width + 2 * padding),
     availableHeight / (viewport.height + titleBar + 2 * padding));
@@ -51,8 +57,7 @@ export function stageLayout(definition) {
   content.x = Math.round((output.width - content.width) / 2);
   content.y = Math.round(windowTop + titleBar * scale);
   return { output: { width: even(output.width), height: even(output.height) }, viewport, scale, content,
-    radius: radius * scale, titleBar: titleBar * scale, background, chrome, band,
-    headline: definition.stage?.headline ? String(definition.stage.headline) : null };
+    radius: radius * scale, titleBar: titleBar * scale, background, chrome, band, headline };
 }
 
 const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
@@ -72,6 +77,14 @@ function holePath(layout) {
     + `V${y + ch - r}${r ? `A${r} ${r} 0 0 1 ${x + cw - r} ${y + ch}` : ''}`
     + `H${x + r}${r ? `A${r} ${r} 0 0 1 ${x} ${y + ch - r}` : ''}`
     + `V${y + top}${top ? `A${top} ${top} 0 0 1 ${x + top} ${y}` : ''}Z`;
+}
+
+/** The headline of a stage as HTML, or nothing where no room is kept for one. */
+export function headlineHtml({ headline, band, output }) {
+  return headline && band.top > 0 ? `<div data-part="headline" style="position:absolute;left:6%;right:6%;top:${Math.round(output.height * band.top * 0.18)}px;
+    height:${Math.round(output.height * band.top * 0.72)}px;display:flex;align-items:center;justify-content:center;text-align:center;
+    color:#fff;font:800 ${Math.round(Math.min(output.width, output.height) * 0.062)}px/1.12 system-ui,'Segoe UI',sans-serif;
+    text-shadow:0 3px 14px rgba(0,0,0,.5)">${escapeHtml(headline)}</div>` : '';
 }
 
 /** The stage page: background with a hole for the page, window shadow, window bar, and optional headline. */
@@ -100,12 +113,8 @@ function stageHtml(layout) {
       + `height:${Math.round(12 * scale)}px;border-radius:50%;background:${color}"></span>`).join('')}
     <span style="margin:0 auto;max-width:60%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${escapeHtml(chrome.url ?? chrome.title ?? '')}</span>
   </div>` : '';
-  const headline = layout.headline && layout.band.top > 0 ? `<div style="position:absolute;left:6%;right:6%;top:${Math.round(output.height * layout.band.top * 0.18)}px;
-    height:${Math.round(output.height * layout.band.top * 0.72)}px;display:flex;align-items:center;justify-content:center;text-align:center;
-    color:#fff;font:800 ${Math.round(Math.min(output.width, output.height) * 0.062)}px/1.12 system-ui,'Segoe UI',sans-serif;
-    text-shadow:0 3px 14px rgba(0,0,0,.5)">${escapeHtml(layout.headline)}</div>` : '';
   return `<!doctype html><html><body style="margin:0;width:${output.width}px;height:${output.height}px;background:transparent;overflow:hidden">
-    ${svg}${bar}${headline}</body></html>`;
+    ${svg}${bar}${headlineHtml(layout)}</body></html>`;
 }
 
 /** Render the stage once as a PNG whose content box is transparent. */

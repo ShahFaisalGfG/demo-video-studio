@@ -42,6 +42,7 @@ Demo Video Studio (skill name `demo-video-studio`, formerly `demo-video`) is a *
   - [Security](#security)
   - [Contributing](#contributing)
   - [Changelog](#changelog)
+    - [v1.9.0 - *next*](#v190---next)
     - [v1.8.0 - December 2026 *(current)*](#v180---december-2026-current)
     - [v1.7.1 - December 2026](#v171---december-2026)
     - [v1.7.0 - December 2026](#v170---december-2026)
@@ -171,6 +172,9 @@ Screen recordings drift out of date, and redoing one by hand means recording, na
 
 - **Website recording** through Playwright with verified DOM selectors and state-aware actions: `check`, `uncheck`, `clickResponse`, `assert`, `if`, and `upload`
 - **Native desktop recording** on Windows, Linux X11, and macOS, with coordinate, ratio, and image-based actions
+- **Film mode** - the page is filmed once; pointer, camera, scrolling, and transitions are drawn afterwards at 60 frames a second, start and stop softly, and follow the words of the narration. A new voice or another camera move needs no new recording
+- **Whole videos from one table** - recorded clips, moving cards, finished videos, and one voice file for each scene, joined with soft dissolves, captions, chapters, and even loudness
+- **Motion check** - every film clip is measured for hard starts, jumps, missing or doubled frames, and trembling text
 - **Presentation stage** - a dark stage with window chrome, a large cursor, click ripples, controlled scrolls, and focus zooms, rendered at 2560x1440 for client demos
 - **Sharp capture** - the page renders at the output resolution and goes into one near-lossless intermediate, so small text stays crisp (SSIM 0.998 against 0.90 for the previous capture path on a text-heavy page)
 - **Creator presets** - `product-demo`, `youtube-tutorial`, `short-vertical`, `square-social`, `course-lesson`, and `app-preview` set the size, stage, captions, loudness, and length limits for each platform
@@ -252,7 +256,7 @@ The check result is kept in `~/.demo_video/update-check.json`, and `studio.mjs s
 3. It narrates, records, and renders the video, listens to the result with speech recognition, and checks the final frames.
 4. It exports the clean and captioned versions. Later changes reuse whatever did not change.
 
-For a new guide, the agent follows the [tutorial direction](references/tutorials.md), for social formats and courses the [creator guide](references/creator.md), and for final files and revisions the [delivery workflow](references/delivery.md). [reference.md](reference.md) holds the schemas and advanced options.
+For a new guide, the agent follows the [tutorial direction](references/tutorials.md), for movement and videos of several clips the [film mode guide](references/film.md), for social formats and courses the [creator guide](references/creator.md), and for final files and revisions the [delivery workflow](references/delivery.md). [reference.md](reference.md) holds the schemas and advanced options.
 
 ---
 
@@ -338,6 +342,12 @@ Keep credentials, client recordings, and generated media out of commits. For sig
 ---
 
 ## Changelog
+
+### v1.9.0 - *next*
+- 🎥 **Film mode** - the page is filmed once and moved afterwards: a calm pointer, an eased camera, spotlights, and soft scrolling at 60 frames a second
+- 🗣️ **The voice leads** - actions start on the words that name them, and a clip is as long as its voice
+- 🎞️ **Whole videos from one table** - clips, moving cards, finished videos, and voices, with a second folder that replaces voices scene by scene
+- 📏 **Motion check** - measures every clip for hard starts, jumps, and trembling text
 
 ### v1.8.0 - December 2026 *(current)*
 - 🚀 **One-step setup** - say "set up demo-video-studio" to install everything and get a narrated test video

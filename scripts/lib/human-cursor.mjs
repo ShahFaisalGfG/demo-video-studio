@@ -99,11 +99,8 @@ export function humanPath(from, to, random, size = 40, scale = 1) {
   return { durationMs, points };
 }
 
-/**
- * Runs in every frame. Each frame gets `__demoVideoCursorStyle(element)`, the cursor an element shows; the top
- * frame also draws the cursor in a closed shadow root and animates it along planned paths in page coordinates.
- */
-function cursorOverlay(settings) {
+/** Runs in every frame and gives it `__demoVideoCursorStyle(element)`, the cursor an element shows. */
+export function installCursorStyle(settings) {
   const styleOf = (element) => {
     if (settings.style === 'touch') return 'touch';
     if (!element) return 'default';
@@ -122,6 +119,13 @@ function cursorOverlay(settings) {
     return 'default';
   };
   if (!window.__demoVideoCursorStyle) Object.defineProperty(window, '__demoVideoCursorStyle', { value: styleOf });
+}
+
+/**
+ * Runs in every frame after `installCursorStyle`. The top frame draws the cursor in a closed shadow root and animates
+ * it along planned paths in page coordinates.
+ */
+function cursorOverlay(settings) {
   if (window.top !== window || window.__demoVideoCursor) return;
 
   const state = { x: -200, y: -200, style: 'default', visible: true, idle: false };
@@ -152,7 +156,7 @@ function cursorOverlay(settings) {
       view = inner;
       element = view.elementFromPoint(x, y);
     }
-    return styleOf(element);
+    return window.__demoVideoCursorStyle(element);
   };
 
   const mount = () => {
@@ -354,6 +358,7 @@ function cursorImages() {
 export class HumanCursor {
   /** Register the overlay on a browser context before its first page opens. */
   static async install(context, options = {}) {
+    await context.addInitScript(installCursorStyle, { style: options.style ?? 'default' });
     await context.addInitScript(cursorOverlay, {
       images: cursorImages(),
       hotspots: HOTSPOTS,

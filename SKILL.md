@@ -11,7 +11,7 @@ The user's instructions take precedence over this workflow. This skill does not 
 
 Read [reference.md](reference.md) when the task needs detailed schemas, authentication refresh, evidence formats, subtitle alignment, patching, or troubleshooting.
 
-Read [references/tutorials.md](references/tutorials.md) for new demos, how-to guides, and training videos. Read [references/creator.md](references/creator.md) for Shorts, TikTok, Reels, feed posts, course lessons, caption styles, music, cards, chapters, and thumbnails. Read [references/delivery.md](references/delivery.md) for paired video exports, ASS captions, audio replacement, speed changes, or silent cuts. Read [references/voice-cloning.md](references/voice-cloning.md) before narrating in a user's own voice. Use the existing user brief to make routine choices without repeating questions.
+Read [references/tutorials.md](references/tutorials.md) for new demos, how-to guides, and training videos. Read [references/creator.md](references/creator.md) for Shorts, TikTok, Reels, feed posts, course lessons, caption styles, music, cards, chapters, and thumbnails. Read [references/delivery.md](references/delivery.md) for paired video exports, ASS captions, audio replacement, speed changes, or silent cuts. Read [references/film.md](references/film.md) for camera, pointer, and spotlight settings, for a video built from several clips, and for a voice that is replaced later. Read [references/voice-cloning.md](references/voice-cloning.md) before narrating in a user's own voice. Use the existing user brief to make routine choices without repeating questions.
 
 ## Short requests
 
@@ -80,7 +80,11 @@ Bootstrap checks once a day for a newer signed release of this skill. When it pr
 
 Start from [template.recording.json](template.recording.json), or [template.short.recording.json](template.short.recording.json) for a vertical short and [template.course.recording.json](template.course.recording.json) for a course lesson. Set `preset` (`product-demo`, `youtube-tutorial`, `short-vertical`, `square-social`, `course-lesson`, or `app-preview`) to fill the viewport, output size, and stage for that kind of video; fields the definition sets win. The owned recorder adapter is the default and does not modify testreel package files.
 
-Browser recordings use sharp capture: the page renders at the scale that fills the stage, so text is drawn at the output resolution, and Chromium's lossless frames go into one near-lossless intermediate with the stage (background, window bar, rounded corners, and the optional `stage.headline`) drawn in the same pass. `quality.capture: "standard"` returns to testreel's recorder, which the linear cursor and recording-speed changes still use.
+The browser templates use film mode (`"motion": "film"`): the page is filmed once as sharp pictures, without a pointer and without a zoom, and a renderer then draws the window, the pointer, and the camera at 60 frames a second, timed by the words of the narration. Use it for new website videos. A changed movement, cue, or voice needs no new recording. Give a step a `cue` with a phrase of its narration, use `camera`, `spotlight`, and `point` instead of `zoom` steps, and keep at most two camera moves in a clip. Read [references/film.md](references/film.md) for every setting.
+
+Existing definitions without `motion` are recorded as before, as the next two paragraphs describe.
+
+Browser recordings without film mode use sharp capture: the page renders at the scale that fills the stage, so text is drawn at the output resolution, and Chromium's lossless frames go into one near-lossless intermediate with the stage (background, window bar, rounded corners, and the optional `stage.headline`) drawn in the same pass. `quality.capture: "standard"` returns to testreel's recorder, which the linear cursor and recording-speed changes still use.
 
 For native applications, start from [template.desktop-recording.json](template.desktop-recording.json). Prefer a browser or remote-debug URL for Electron, Tauri, or WebView applications because DOM selectors are more stable than coordinates and screenshots. Native desktop definitions support Windows, Linux X11, and macOS screen capture with coordinate or reference-image actions. Read [README.md](README.md) for platform permissions and limitations.
 
@@ -92,7 +96,7 @@ Use these actions when state matters:
 - `if` for nested state-dependent action lists.
 - `upload` with `visualSelector` to show the visible file control while attaching files through the browser input.
 
-Browser recordings move the cursor like a hand by default (`cursor.motion: "human"`): curved, eased reaches whose length sets their duration, a small overshoot on long reaches, and a ripple on every click. The cursor is drawn in the page, so a recording has no limit on cursor moves; it shows the right shape inside iframes and returns to its place after every page load. With this cursor, focus zooms use Chromium's pinch zoom, so fixed headers and dialogs stay in place and interactions keep working while zoomed. `cursor.motion: "linear"` keeps testreel's straight composited cursor, which supports at most 48 moves per recording; the recorder refuses more instead of losing the cursor, frame, and background.
+They move the cursor like a hand by default (`cursor.motion: "human"`): curved, eased reaches whose length sets their duration, a small overshoot on long reaches, and a ripple on every click. The cursor is drawn in the page, so a recording has no limit on cursor moves; it shows the right shape inside iframes and returns to its place after every page load. With this cursor, focus zooms use Chromium's pinch zoom, so fixed headers and dialogs stay in place and interactions keep working while zoomed. `cursor.motion: "linear"` keeps testreel's straight composited cursor, which supports at most 48 moves per recording; the recorder refuses more instead of losing the cursor, frame, and background.
 
 For native desktop capture, the runner moves the system pointer the same way and types with a varied rhythm (`capture.motion: "human"`). Set `capture.windowTitle` to part of the application's window title; on Windows, input stops the moment another window takes the foreground, such as a notification or chat popup. Before a desktop take, ask the user to turn on Do Not Disturb, close chat and mail apps, and keep hands off the mouse and keyboard until the take ends. Set `quality.deglitch: true` to replace repaint flashes and frames that jump away and return within twelve frames (0.4 seconds at 30 fps); it also hides an intended change that short, so review the result.
 
@@ -107,7 +111,8 @@ Build a clear tutorial around the viewer's intended outcome:
 - Pick the preset for the platform. Product demos and tutorials render at 2560x1440 from a 1920x1080 or 1600x900 page; shorts render at 1080x1920 with a headline above the window and captions below it.
 - Place the product inside a dark presentation stage with 32 pixels of padding, a 16-pixel corner radius, visible window chrome, and a descriptive title instead of a raw URL.
 - Use a large pointer cursor with human motion, visible click ripples, controlled scrolls, and short holds so viewers can follow every interaction.
-- Zoom to roughly 1.3x to 1.5x around the control or result being explained, then return to 1x before moving to another section.
+- Zoom to roughly 1.3x to 1.5x around the control or result being explained, let the view stand for two seconds, then return to 1x before moving to another section.
+- Let the pointer rest beside the text it points at, not on it.
 - Use highlights, overlays, or supporting visualizations only when they clarify the workflow. Keep them visually consistent with the product.
 - Prefer several focused clips over one long capture. Put route changes, major modal transitions, and slow data loads at clip boundaries.
 - Remove loading screens, dead time, and long silent holds. Let the narration lead each action and keep the resulting state visible long enough to understand it.
@@ -187,10 +192,13 @@ Fix every reported difference in the pronunciation dictionary or `spokenNarratio
 ## Change an existing video
 
 - **One line:** edit `narration` in the definition, generate the narration again (unchanged lines come from the cache), then compile. When the new line fits its scene, `compile-video.mjs <definition> --reuse-video <verified silent capture>` keeps the recorded picture. Generate the captions again and check the narration.
+- **Film mode:** change a cue, a camera move, or the voice and compile again; the take is kept, and `--reuse-video` is not needed.
 - **Another voice:** set the voice in this definition's `narrationConfig` (`"engine": "kokoro", "kokoroVoice": "af_heart"`), or use `config set voice` for every video without its own, then narrate and compile again.
 - **Another language:** copy the definition to a new name, translate each `narration`, `chapter`, title, and headline, and choose a voice of that language (`voices --language spanish`). Built-in readings of addresses and symbols are English, so write them as they are spoken in `spokenNarration`. Have a fluent speaker review the text; `verify-narration.mjs` then listens in the voice's language.
 
 ## Merge, captions, and timing
+
+For film mode, build a video of several clips, cards, and finished videos from one table with `film.mjs build`; it writes the captions and chapters too, and takes a folder of new voice files at any time. See [references/film.md](references/film.md#a-whole-video-from-one-table).
 
 Merge compatible internal parts without re-encoding:
 
@@ -264,4 +272,4 @@ node "$HOME/.demo_video/scripts/self-test.mjs" --with-ocr
 node "$HOME/.demo_video/scripts/release-test.mjs"
 ```
 
-`studio-test.mjs` covers setup planning, defaults, voices, the cloning steps, and the installer, without a network. The self-test covers the owned recorder with the human cursor and sharp capture, the linear cursor limit, human path planning, conditional and response-bound actions, cached voice selection, narration pronunciation and spoken overrides, the narration comparison rule, audio mastering, pacing analysis, encoder selection, GOP patching, OCR evidence, and a mocked semantic endpoint. Add `--with-asr` to test pronunciation scoring when the tiny faster-whisper model is already cached. The release test covers delivery (presets, caption styles, word timings, cards, music, chapters, loudness, reframing, and thumbnails) and uses TinyTTS; add `--with-kokoro` or `--with-piper` to run its narration checks with that engine. The bundled CI workflow runs the core suite on Windows, macOS, and Linux.
+`studio-test.mjs` covers setup planning, defaults, voices, the cloning steps, and the installer, without a network. The self-test covers film mode (movement, scrolling in the window and in containers, 60 frames, sharp slow zooms, tall videos, and a voice longer than its clip), the owned recorder with the human cursor and sharp capture, the linear cursor limit, human path planning, conditional and response-bound actions, cached voice selection, narration pronunciation and spoken overrides, the narration comparison rule, audio mastering, pacing analysis, encoder selection, GOP patching, OCR evidence, and a mocked semantic endpoint. Add `--with-asr` to test pronunciation scoring when the tiny faster-whisper model is already cached. The release test covers delivery (presets, caption styles, word timings, cards, music, chapters, loudness, reframing, and thumbnails) and uses TinyTTS; add `--with-kokoro` or `--with-piper` to run its narration checks with that engine. The bundled CI workflow runs the core suite on Windows, macOS, and Linux.

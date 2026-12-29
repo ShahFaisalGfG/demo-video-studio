@@ -1,0 +1,309 @@
+// Tests for film mode. self-test.mjs runs them; `node film-test.mjs` runs them alone.
+//
+// Movement is checked without a browser, then a small page is filmed, drawn, checked, and built into a video twice: once
+// with a short voice and once with one that is longer than its clip.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import ffmpegPath from 'ffmpeg-static';
+import ffprobeStatic from 'ffprobe-static';
+import { browsersDir, demoVideoHome } from './lib/npm-env.mjs';
+
+process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH ?? browsersDir(demoVideoHome());
+const { FILM_FPS, MAX_POINTER_STEP, cameraBetween, ease, followView, pointerPath, scrollPlan, typingTimes, viewOn } = await import('./lib/film-motion.mjs');
+const { seededRandom } = await import('./lib/human-cursor.mjs');
+const { captureTake, forbiddenWords, readTake, takeFingerprint } = await import('./lib/film-capture.mjs');
+const { frameAt, scheduleTake } = await import('./lib/film-schedule.mjs');
+const { applyWords, openFilmRenderer } = await import('./lib/film-render.mjs');
+const { changedWords } = await import('./lib/film-compositor.mjs');
+const { TREMBLE_LIMIT, checkClip, checkTimeline, measureTremble } = await import('./lib/film-check.mjs');
+const { buildVideo, readTable } = await import('./lib/film-assemble.mjs');
+const { definitionHash, readDefinition } = await import('./lib/presets.mjs');
+
+const SIZE = { width: 640, height: 360 };
+const rows = Array.from({ length: 40 }, (_, index) => `<p><button id="row${index + 1}">Row ${index + 1}</button> ${index * 37} orders</p>`).join('');
+const PAGE = `<!doctype html><style>body{margin:0;background:#101a2e;color:#dfe8f6;font:15px Arial}#list{height:220px;overflow:auto;border:1px solid #456}
+  button{background:#1d4ed8;color:#fff;border:0;padding:6px}button:hover{background:#60a5fa}</style><h1 id="title">Orders</h1><input id="search">
+  <button id="load">Load</button><div id="list">${rows}</div><script>document.getElementById('load').onclick = () => {
+  const title = document.getElementById('title'); title.setAttribute('aria-busy', 'true'); title.textContent = 'Loading';
+  setTimeout(() => { title.removeAttribute('aria-busy'); title.textContent = 'Loaded'; }, 500); };</script>`;
+
+/** A page longer than its window, under a fixed header. */
+const LONG_PAGE = `<!doctype html><style>body{margin:0;background:#101a2e;color:#dfe8f6;font:15px Arial}header{position:fixed;inset:0 0 auto;height:40px;
+  background:#ff0000}main{height:3000px;position:relative}main>*{position:absolute;left:100px;width:300px;height:100px;border:0}#early{top:900px;background:#00ff00}
+  #late{top:2200px;background:#0000ff;color:#fff}#badge{position:fixed;left:0;bottom:0;width:60px;height:60px;background:#ffffff}</style><header></header>
+  <main><button id="early">Early</button><button id="late" onclick="this.outerHTML = '<div id=late></div>'">Late</button></main><div id="badge"></div>`;
+
+function definitionFor(url) {
+  return { motion: 'film', url, viewport: { width: 800, height: 450 }, outputSize: SIZE, colorScheme: 'dark',
+    film: { captureScale: 1.2, forbid: ['Internal'] },
+    steps: [
+      { action: 'click', selector: '#load', narration: 'First load the orders.', cue: 'load' },
+      { action: 'type', selector: '#search', text: 'row' },
+      { action: 'click', selector: '#row25', narration: 'Then open one of them.', camera: { scale: 1.4 } },
+    ] };
+}
+
+/** Words of a voice spread evenly over its length. */
+function evenWords(text, seconds) {
+  const words = text.split(' ');
+  return words.map((word, index) => ({ text: word, start: (index * seconds) / words.length, end: ((index + 1) * seconds) / words.length }));
+}
+
+function checkMovement() {
+  const random = seededRandom(3);
+  for (const distance of [120, 700, 1700]) {
+    const move = pointerPath({ x: 0, y: 0 }, { x: distance, y: distance / 3 }, random);
+    const frames = Math.round((move.ms * FILM_FPS) / 1000);
+    const points = Array.from({ length: frames + 1 }, (_, index) => move.at(index / frames));
+    const steps = points.slice(1).map((point, index) => Math.hypot(point.x - points[index].x, point.y - points[index].y));
+    assert.ok(steps[0] < 0.5 && steps.at(-1) < 0.5, 'a pointer move starts and lands at speed zero');
+    assert.ok(Math.max(...steps) <= MAX_POINTER_STEP, 'a pointer move keeps under its speed limit');
+    assert.ok(Math.hypot(points.at(-1).x - distance, points.at(-1).y - distance / 3) < 0.01, 'a pointer move ends on its target');
+    assert.ok(points.every((point) => point.x <= distance + 0.01), 'a pointer move does not overshoot');
+  }
+  assert.ok(ease(0.001) < 1e-7 && 1 - ease(0.999) < 1e-7, 'the curve is flat at both ends');
+  const [wide, close] = [{ x: 320, y: 180, scale: 1 }, viewOn({ x: 600, y: 300 }, 1.4, SIZE)];
+  const target = { x: close.x, y: close.y };
+  assert.ok(close.x + SIZE.width / close.scale / 2 <= SIZE.width + 0.01, 'a view stays on the stage');
+  const views = Array.from({ length: 61 }, (_, index) => cameraBetween(wide, close, index / 60));
+  assert.ok(views.every((view, index) => !index || (view.scale >= views[index - 1].scale && Math.abs(target.x - view.x) <= Math.abs(target.x - views[index - 1].x) + 0.01)),
+    'a camera move goes one way');
+  assert.equal(followView(close, target, SIZE), null, 'the camera rests while the target is in the inner part');
+  assert.ok(followView({ x: 230, y: 130, scale: 1.4 }, { x: 620, y: 330 }, SIZE), 'the camera follows a target that leaves it');
+  const { shares } = scrollPlan(900);
+  assert.ok(shares[0] < 0.001 && shares.at(-1) === 1 && shares.every((share, index) => !index || share > shares[index - 1]), 'a scroll is eased');
+  const keys = typingTimes('two words', seededRandom(5));
+  const gaps = keys.slice(1).map((time, index) => time - keys[index]);
+  assert.ok(new Set(gaps).size > 4 && gaps[3] > Math.min(...gaps), 'typing is uneven and rests between words');
+  assert.deepEqual(forbiddenWords('A demonstration of Demo and row.example', ['demo', '.example', 'stage']), ['demo', '.example']);
+}
+
+/** A frame that crosses the socket as its changed words arrives as it was. */
+function checkWords() {
+  const random = seededRandom(9);
+  const last = Uint32Array.from({ length: 5000 }, () => Math.floor(random() * 4));
+  const next = last.map((value, index) => (index % 700 < 90 && random() < 0.6 ? value + 1 : value));
+  const picture = last.slice();
+  const message = changedWords(next, last, new Uint32Array(20000));
+  applyWords(Buffer.from(message.slice().buffer), picture);
+  assert.deepEqual(picture, next);
+  assert.ok(message.length < next.length / 2, 'only what changed is sent');
+  assert.equal(changedWords(next, next, new Uint32Array(8)).length, 0);
+}
+
+function checkShared(root) {
+  fs.writeFileSync(path.join(root, 'shared.json'), JSON.stringify({ motion: 'film', film: { push: 0.02, forbid: ['x'] }, viewport: { width: 10, height: 10 } }));
+  const file = path.join(root, 'one.recording.json');
+  fs.writeFileSync(file, JSON.stringify({ extends: 'shared.json', film: { push: 0 }, steps: [] }));
+  assert.deepEqual(readDefinition(file), { film: { push: 0, forbid: ['x'] }, steps: [], motion: 'film', viewport: { width: 10, height: 10 } });
+  const before = definitionHash(file);
+  fs.writeFileSync(path.join(root, 'shared.json'), JSON.stringify({ motion: 'film' }));
+  assert.notEqual(definitionHash(file), before, 'a change in the shared file counts');
+}
+
+async function checkTake(definition, root) {
+  const directory = path.join(root, 'captures', 'clip');
+  const take = await captureTake(definition, directory);
+  const [load, search, row] = take.steps;
+  assert.equal(load.cursor, 'pointer');
+  assert.equal(search.typed.length, 3, 'typing has a picture for each character');
+  assert.ok(row.scroll.plates.length >= 48 && row.scroll.plates.length === Math.round((row.scroll.ms * FILM_FPS) / 1000), 'a container scroll has a picture for each frame');
+  assert.ok(new Set(row.scroll.plates).size > row.scroll.plates.length * 0.7, 'the pictures of a scroll differ');
+  assert.equal(readTake(directory).fingerprint, takeFingerprint(definition));
+  const moved = structuredClone(definition);
+  moved.steps[2].camera.scale = 1.2;
+  moved.steps[2].narration = 'Another line.';
+  moved.film.pointer = { restMs: 900 };
+  assert.equal(takeFingerprint(moved), takeFingerprint(definition), 'movement and words need no new take');
+  moved.steps[0].selector = '#title';
+  assert.notEqual(takeFingerprint(moved), takeFingerprint(definition), 'another target needs a new take');
+  await assert.rejects(captureTake({ ...definition, film: { ...definition.film, forbid: ['Orders'] } }, directory), /must not be seen/);
+  assert.equal(readTake(directory).fingerprint, take.fingerprint, 'a failed take leaves the earlier one');
+  return take;
+}
+
+/** Colour of a plate at a place of the page, as red, green, and blue. */
+function plateColor(take, plate, { x, y }) {
+  return [...execFileSync(ffmpegPath, ['-loglevel', 'error', '-i', path.join(take.directory, take.plates[plate]), '-vf',
+    `crop=2:2:${Math.round(x * take.scale)}:${Math.round(y * take.scale)},scale=1:1`, '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'])];
+}
+
+/** A window that scrolls is filmed as the viewer sees it, also when the clip starts further down the page. */
+async function checkWindow(url, root) {
+  const definition = { motion: 'film', url, viewport: { width: 800, height: 450 }, outputSize: SIZE,
+    film: { captureScale: 1.2, startAt: '#early', css: '#badge{display:none}', pointer: { from: { x: 500, y: 300 } } },
+    steps: [{ action: 'spotlight', selector: '#early', narration: 'This one is early.', camera: { scale: 1.3 } },
+      { action: 'camera', camera: 'page' }, { action: 'click', selector: '#late', narration: 'That one is late.' }] };
+  const take = await captureTake(definition, path.join(root, 'captures', 'window'));
+  const near = (color, wanted) => color.every((value, index) => Math.abs(value - wanted[index]) < 12);
+  const click = take.steps.at(-1);
+  const [first, last] = [0, take.plates.length - 1];
+  for (const plate of [first, click.scroll.plates[Math.floor(click.scroll.plates.length / 2)], last]) {
+    assert.ok(near(plateColor(take, plate, { x: 700, y: 10 }), [255, 0, 0]), 'a fixed header stays at the top of every picture');
+  }
+  assert.ok(near(plateColor(take, first, { x: 110, y: 225 }), [0, 255, 0]), 'the clip starts at the element it names');
+  assert.ok(near(plateColor(take, first, { x: 20, y: 430 }), [16, 26, 46]), 'a style of the recording hides the badge');
+  assert.ok(near(plateColor(take, last, { x: click.box.x + 8, y: click.box.y + 8 }), [0, 0, 255]), 'the target is where the log says');
+  assert.deepEqual([click.cursor, click.cursorAfter], ['pointer', 'default'], 'the pointer changes with the page under it');
+  const timeline = scheduleTake(take, definition);
+  assert.deepEqual(checkTimeline(timeline).problems, []);
+  assert.deepEqual({ x: timeline.pointer.origin.x, y: timeline.pointer.origin.y }, { x: 500, y: 300 }, 'the pointer starts where it is told');
+  const [spot] = timeline.spotlights;
+  assert.ok(spot.at < timeline.views[0].at + timeline.views[0].ms, 'a spotlight comes up while the camera moves in');
+}
+
+function checkSchedule(take, definition) {
+  const text = definition.steps.filter((step) => step.narration).map((step) => step.narration).join(' ');
+  const short = scheduleTake(take, definition, { voice: { durationMs: 3000, words: evenWords(text, 3) } });
+  const long = scheduleTake(take, definition, { voice: { durationMs: 30_000, words: evenWords(text, 30) } });
+  assert.ok(long.durationMs >= 33_000, 'the last picture holds while a longer voice speaks');
+  assert.ok(long.clicks.at(-1).at > short.clicks.at(-1).at + 3000, 'the movement follows the words of the longer voice');
+  assert.equal(frameAt(long, long.frames - 1).to, frameAt(short, short.frames - 1).to);
+  const cue = 0.4 + (3 * 1) / 9;
+  assert.ok(Math.abs(short.moves[0].at / 1000 - cue) < 0.02, 'the pointer sets off at its cue');
+  const [move, click] = [short.moves[0], short.clicks[0]];
+  assert.ok(click.at - (move.at + move.ms) >= 480, 'the pointer rests before it clicks');
+  const page = short.plates.find((plate, index) => index && plate.mixMs);
+  const at = (page.at * short.fps) / 1000;
+  const [before, first, second] = [at - 1, at, at + 1].map((frame) => frameAt(short, Math.round(frame)));
+  assert.ok(first.to === before.to && !first.mix && second.to === page.plate && second.mix > 0 && second.mix < 0.05, 'a mix starts from the picture before it');
+  assert.throws(() => scheduleTake(take, { ...definition, steps: [{ ...definition.steps[0], cue: 'nowhere' }, ...definition.steps.slice(1)] },
+    { voice: { durationMs: 3000, words: evenWords(text, 3) } }), /cue/);
+  assert.throws(() => scheduleTake(take, definition, { voice: { durationMs: 3000, words: evenWords('two words', 3) } }), /words/);
+  const parts = scheduleTake(take, definition, { voice: { parts: [{ durationMs: 1500 }, { durationMs: 9000 }] } });
+  assert.ok(parts.voice[1].at >= parts.voice[0].at + 1500 && parts.durationMs >= parts.voice[1].at + 12_000);
+  for (const timeline of [short, long]) {
+    const { problems } = checkTimeline(timeline);
+    assert.deepEqual(problems, []);
+  }
+  const rough = structuredClone(short.moves.map((move) => ({ ...move, path: undefined })));
+  const linear = { ...short, moves: rough.map((move, index) => ({ ...move, path: { at: (share) => {
+    const from = index ? rough[index - 1].to : short.pointer.origin;
+    const done = Math.min(1, share);
+    return { x: from.x + (move.to.x - from.x) * done, y: from.y + (move.to.y - from.y) * done };
+  } } })) };
+  assert.ok(checkTimeline(linear).problems.some((problem) => /starts at/.test(problem)), 'the check finds a hard start');
+}
+
+/** The renderer keeps a slow camera move between the pixels; FFmpeg's zoompan does not, and the check says so. */
+async function checkDrawing(take, definition, root) {
+  const still = { ...definition, film: { ...definition.film, push: 0.03, pointer: false, timing: { tailMs: 1600 } }, steps: [{ action: 'wait', ms: 1000 }] };
+  const quiet = { ...take, steps: [{ place: [0], action: 'wait', after: 0 }] };
+  const timeline = scheduleTake(quiet, still);
+  const file = path.join(root, 'push.mkv');
+  const renderer = await openFilmRenderer(SIZE);
+  try {
+    await renderer.clip(quiet, timeline, still.film, file);
+  } finally {
+    await renderer.close();
+  }
+  const checked = await checkClip(file, timeline);
+  assert.deepEqual(checked.problems, []);
+  assert.ok(checked.numbers.tremble !== null && checked.numbers.tremble < TREMBLE_LIMIT);
+  const rounded = path.join(root, 'zoompan.mkv');
+  const zoom = `(1+0.03*(0.5-cos(PI*on/${timeline.frames})/2))`;
+  execFileSync(ffmpegPath, ['-loglevel', 'error', '-y', '-i', file, '-vf', `select='eq(n,0)',zoompan=z='${zoom}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2'`
+    + `:d=${timeline.frames}:s=${SIZE.width}x${SIZE.height}:fps=60`, '-frames:v', String(timeline.frames), '-c:v', 'libx264', '-crf', '8', rounded]);
+  assert.ok(await measureTremble(rounded, timeline) > TREMBLE_LIMIT, 'the check finds a tool that rounds to whole pixels');
+}
+
+/** A tall video keeps its headline and its stage still while the camera moves inside the window. */
+async function checkTall(url, root) {
+  const size = { width: 360, height: 640 };
+  const tall = { motion: 'film', url, viewport: { width: 400, height: 356 }, outputSize: size, stage: { headline: 'Two steps' },
+    background: { color: '#204060', borderRadius: 16, padding: 20 }, chrome: { url: 'Orders' }, film: { captureScale: 1.4, backdrop: { glow: null } },
+    steps: [{ action: 'click', selector: '#load', zoom: 1.6, narration: 'Load.' }, { action: 'wait', ms: 200 }] };
+  const take = await captureTake(tall, path.join(root, 'captures', 'tall'));
+  const timeline = scheduleTake(take, tall);
+  const { window, inside, bar, headline } = timeline.layout;
+  assert.ok(window.y > size.height * 0.17 && window.y + window.height < size.height * 0.75, 'room stays for the headline and the captions');
+  assert.deepEqual([bar.url, headline], ['Orders', 'Two steps'], 'the settings of the other recorder count');
+  assert.deepEqual(checkTimeline(timeline).problems, []);
+  for (const { to } of timeline.views) {
+    const seen = (at, start, length, middle) => at + (start - middle) / to.scale >= start - 0.01 && at + (start + length - middle) / to.scale <= start + length + 0.01;
+    assert.ok(seen(to.x, inside.x, inside.width, 180) && seen(to.y, inside.y, inside.height, 320), 'the page always fills the window');
+  }
+  const file = path.join(root, 'tall.mkv');
+  const renderer = await openFilmRenderer(size);
+  try {
+    await renderer.clip(take, timeline, tall.film, file);
+  } finally {
+    await renderer.close();
+  }
+  assert.deepEqual((await checkClip(file, timeline)).problems, []);
+  assert.ok(!fs.readdirSync(root).some((name) => name.endsWith('.png')), 'the picture of the headline is removed');
+  const top = `crop=360:${Math.floor(window.y - 40)}:0:0`;
+  const close = Math.round((timeline.views[0].at + timeline.views[0].ms) * 0.06) + 6;
+  const bands = [0, close].map((frame) => execFileSync(ffmpegPath, ['-loglevel', 'error', '-i', file, '-vf', `select='eq(n,${frame})',${top},format=gray`, '-frames:v', '1', '-f', 'rawvideo', 'pipe:1']));
+  assert.ok(bands[0].some((value) => value > 200), 'the headline is there');
+  const change = bands[0].reduce((sum, value, index) => sum + Math.abs(value - bands[1][index]), 0) / bands[0].length;
+  assert.ok(change < 0.5, `the headline stays where it is during a zoom (mean change ${change})`);
+}
+
+function streams(file) {
+  return JSON.parse(execFileSync(ffprobeStatic.path, ['-v', 'error', '-count_packets', '-show_entries', 'stream=codec_type,r_frame_rate,nb_read_packets',
+    '-of', 'json', file], { encoding: 'utf8' })).streams;
+}
+
+async function checkBuild(definition, root) {
+  fs.mkdirSync(path.join(root, 'demo'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'demo', 'clip.recording.json'), JSON.stringify(definition));
+  const text = definition.steps.filter((step) => step.narration).map((step) => step.narration).join(' ');
+  for (const [folder, seconds] of [['draft', 4], ['final', 9]]) {
+    fs.mkdirSync(path.join(root, 'voice', folder), { recursive: true });
+    execFileSync(ffmpegPath, ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `sine=frequency=220:duration=${seconds}`, path.join(root, 'voice', folder, 'clip.wav')]);
+    fs.writeFileSync(path.join(root, 'voice', folder, 'clip.words.json'), JSON.stringify({ version: 1, words: evenWords(text, seconds) }));
+  }
+  execFileSync(ffmpegPath, ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=1', '-pix_fmt', 'yuv420p', path.join(root, 'intro.mp4')]);
+  const table = path.join(root, 'tour.film.json');
+  fs.writeFileSync(table, JSON.stringify({ size: SIZE, quality: { crf: 20, preset: 'veryfast' }, voices: 'voice/draft', scenes: [
+    { id: 'intro', video: 'intro.mp4', from: 0.2, to: 0.8, ms: 900, minMs: 1000 }, { id: 'title', card: { title: 'Orders', subtitle: 'A short tour' }, ms: 1200, chapter: 'Start' },
+    { id: 'clip', recording: 'demo/clip.recording.json', chapter: 'Orders' }] }));
+  const lines = [];
+  const log = (line) => lines.push(line);
+  const draft = await buildVideo(readTable(table), { log });
+  const [picture, sound] = streams(draft.output);
+  assert.equal(picture.r_frame_rate, '60/1');
+  assert.equal(Number(picture.nb_read_packets), draft.frames);
+  assert.equal(sound.codec_type, 'audio');
+  assert.ok(draft.scenes.every((scene) => !scene.warnings.length), `scenes have warnings: ${draft.scenes.flatMap((scene) => scene.warnings)}`);
+  assert.equal(draft.scenes[0].frames, 60, 'a part of a video fills the time it is given');
+  assert.equal(draft.scenes[2].start, draft.scenes[1].start + draft.scenes[1].frames - 15, 'neighbours overlap by their transition');
+  assert.match(fs.readFileSync(draft.output.replace('.mp4', '.srt'), 'utf8'), /First load the orders\./);
+  const final = await buildVideo(readTable(table, { voices: [path.join(root, 'voice', 'final'), path.join(root, 'voice', 'draft')], output: path.join(root, 'output', 'final.mp4') }), { log });
+  assert.equal(final.scenes[2].recorded, false, 'a new voice needs no new take');
+  assert.deepEqual(final.scenes.map((scene) => scene.drawn), [false, false, true], 'only the scene with the new voice is drawn again');
+  assert.ok(final.scenes[2].frames >= 9 * 60, 'the clip is as long as its longer voice');
+  assert.equal(Number(streams(final.output)[0].nb_read_packets), final.frames);
+}
+
+/** Run every film test in a folder of its own. */
+export async function testFilm() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-video-film-test-'));
+  const server = http.createServer((request, response) => { response.writeHead(200, { 'Content-Type': 'text/html' }); response.end(request.url === '/long' ? LONG_PAGE : PAGE); });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  try {
+    checkMovement();
+    checkWords();
+    checkShared(root);
+    const definition = definitionFor(`http://127.0.0.1:${server.address().port}`);
+    const take = await checkTake(definition, root);
+    checkSchedule(take, definition);
+    await checkWindow(`${definition.url}/long`, root);
+    await checkDrawing(take, definition, root);
+    await checkTall(definition.url, root);
+    await checkBuild(definition, root);
+    console.log('[film-test] passed.');
+  } finally {
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) await testFilm();

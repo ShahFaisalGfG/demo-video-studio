@@ -50,6 +50,25 @@ export function cardHtml(card, width, height) {
     </body></html>`;
 }
 
+/**
+ * The same card for film mode, on a clear page, with every part marked so that it can move on its own. `titleCss` and
+ * `subtitleCss` add styles of the video, such as a typeface or a color gradient.
+ */
+export function cardParts(card, width, height) {
+  const unit = Math.min(width, height);
+  return `<!doctype html><html><head><style>*{box-sizing:border-box}</style></head><body style="margin:0;width:${width}px;height:${height}px;
+    background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:${Math.round(unit * 0.03)}px;
+    color:${escapeHtml(card.color ?? '#ffffff')};font-family:${escapeHtml(card.font ?? FONT)};text-align:center;overflow:hidden">
+    ${card.logo ? `<img data-part="logo" src="${dataUrl(card.logo)}" style="max-width:${Math.round(width * 0.3)}px;max-height:${Math.round(unit * 0.18)}px">` : ''}
+    ${card.title ? `<div data-part="title" style="font-weight:800;font-size:${Math.round(unit * 0.09)}px;line-height:1.15;max-width:84%;
+      ${escapeHtml(card.titleCss ?? '')}">${escapeHtml(card.title)}</div>` : ''}
+    <div data-part="line" style="width:${Math.round(unit * (card.lineWidth ?? 0.24))}px;height:${Math.max(2, Math.round(unit * 0.0028))}px;
+      background:${escapeHtml(card.accent ?? '#38bdf8')}"></div>
+    ${card.subtitle ? `<div data-part="subtitle" style="font-weight:500;font-size:${Math.round(unit * 0.036)}px;opacity:.85;max-width:80%;
+      ${escapeHtml(card.subtitleCss ?? '')}">${escapeHtml(card.subtitle)}</div>` : ''}
+    </body></html>`;
+}
+
 /** Thumbnail size for a video: YouTube's 1280x720 for landscape, the video's own shape for vertical and square posts. */
 export function thumbnailSize(width, height) {
   if (height > width * 1.3) return { width: 1080, height: 1920 };
