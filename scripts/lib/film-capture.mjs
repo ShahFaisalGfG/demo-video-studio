@@ -24,6 +24,11 @@ const DEFINITION_KEYS = ['url', 'viewport', 'colorScheme', 'locale', 'timezoneId
   'waitForSelector', 'storageState'];
 const POINTS_AT = ['click', 'clickResponse', 'type', 'fill', 'clear', 'select', 'hover', 'point', 'check', 'uncheck', 'upload'];
 
+/** The locator string of a selector: its variables filled in, and ` >>> ` as the step into a frame. */
+export function locatorText(selector) {
+  return resolveVars(selector).replace(/\s*>>>\s*/g, ' >> internal:control=enter-frame >> ');
+}
+
 const pick = (source, keys) => Object.fromEntries(keys.filter((key) => source?.[key] !== undefined).map((key) => [key, source[key]]));
 
 /** Whether a definition uses film mode. */
@@ -39,6 +44,8 @@ export function takeFingerprint(definition) {
     ...(step.then ? { then: steps(step.then) } : {}), ...(step.else ? { else: steps(step.else) } : {}) }));
   const content = { version: TAKE_VERSION, ...pick(definition, DEFINITION_KEYS), captureScale: definition.film?.captureScale, css: definition.film?.css,
     startAt: definition.film?.startAt,
+    ...(definition.film?.before ? { before: steps(definition.film.before) } : {}),
+    ...(definition.evidence?.length ? { evidence: definition.evidence } : {}),
     steps: steps(definition.steps) };
   return crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 20);
 }
@@ -60,6 +67,15 @@ function planReveal(element, { margin, align }) {
     if (align === 'top' || end - start > room) return start - low - Math.min(pad, 24);
     return align === 'center' ? (start + end) / 2 - (low + high) / 2 : start < low + pad ? start - low - pad : end - high + pad;
   };
+  // A header that stays in place covers the top of the window.
+  const covered = (target) => {
+    const x = Math.min(Math.max((target.left + target.right) / 2, 1), innerWidth - 1);
+    for (let node = document.elementFromPoint(x, 2); node && node !== root; node = node.parentElement) {
+      const { bottom, height } = node.getBoundingClientRect();
+      if (['fixed', 'sticky'].includes(getComputedStyle(node).position)) return height < innerHeight / 3 ? bottom : 0;
+    }
+    return 0;
+  };
   const saved = [];
   for (let node = element.parentElement; node; node = node === root ? null : node.parentElement ?? root) {
     const css = getComputedStyle(node);
@@ -68,7 +84,7 @@ function planReveal(element, { margin, align }) {
     const canX = node.scrollWidth > node.clientWidth + 1 && (isRoot || /auto|scroll|overlay/.test(css.overflowX));
     if (!canY && !canX) continue;
     const target = element.getBoundingClientRect();
-    const frame = isRoot ? { top: 0, left: 0, bottom: innerHeight, right: innerWidth } : node.getBoundingClientRect();
+    const frame = isRoot ? { top: covered(target), left: 0, bottom: innerHeight, right: innerWidth } : node.getBoundingClientRect();
     const from = { x: node.scrollLeft, y: node.scrollTop };
     node.scrollTo({ left: from.x + (canX ? shift(frame.left, frame.right, target.left, target.right) : 0),
       top: from.y + (canY ? shift(frame.top, frame.bottom, target.top, target.bottom) : 0), behavior: 'instant' });
@@ -81,6 +97,29 @@ function planReveal(element, { margin, align }) {
   return moves.reduce((longest, { from, to }) => Math.max(longest, Math.hypot(to.x - from.x, to.y - from.y)), 0);
 }
 
+/**
+ * Runs in every frame before the page: a clock that can be held. A scroll is filmed picture by picture, which takes much
+ * longer than the scroll does, and a page must not call itself out of date in the middle of it.
+ */
+function installClock() {
+  const real = Date;
+  let lost = 0;
+  let since = null;
+  const now = () => (since ?? real.now()) - lost;
+  window.__demoVideoClock = {
+    hold() { since ??= real.now(); },
+    release() {
+      if (since !== null) lost += real.now() - since;
+      since = null;
+    },
+  };
+  window.Date = new Proxy(real, {
+    construct: (target, values, type) => Reflect.construct(target, values.length ? values : [now()], type),
+    apply: () => new real(now()).toString(),
+    get: (target, key) => (key === 'now' ? now : Reflect.get(target, key)),
+  });
+}
+
 /** Runs in the page: plan a scroll by a distance, in the window or in one container. */
 function planScroll(element, { x, y }) {
   const node = element ?? document.scrollingElement;
@@ -91,11 +130,15 @@ function planScroll(element, { x, y }) {
   return Math.hypot(to.x - from.x, to.y - from.y);
 }
 
-/** Runs in the page: put every planned scroll at `share` of its way and wait until that is painted. */
+/** Runs in the page: put every planned scroll at `share` of its way. */
 function applyScroll(share) {
   for (const { node, from, to } of window.__demoVideoScroll) {
     node.scrollTo({ left: from.x + (to.x - from.x) * share, top: from.y + (to.y - from.y) * share, behavior: 'instant' });
   }
+}
+
+/** Runs in the page: resolve once the page has been painted. A frame without scripts never calls back, so the page itself is asked. */
+function painted() {
   return new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
 }
 
@@ -173,6 +216,25 @@ export function forbiddenWords(text, words = []) {
   });
 }
 
+/** Put a finished folder in its place. A sync or virus scanner can hold a file for a moment on Windows, so it tries again. */
+async function moveInto(working, directory) {
+  for (let left = 20; ; left -= 1) {
+    try {
+      fs.rmSync(directory, { recursive: true, force: true });
+      fs.renameSync(working, directory);
+      return;
+    } catch (error) {
+      if (!left || !['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY'].includes(error.code)) throw error;
+      await new Promise((resolve) => { setTimeout(resolve, 500); });
+    }
+  }
+}
+
+/** The frame an element is in. */
+async function frameOf(target) {
+  return (await target.elementHandle()).ownerFrame();
+}
+
 class FilmTake {
   constructor(page, session, definition, directory, scale) {
     Object.assign(this, { page, session, definition, directory, scale });
@@ -204,7 +266,7 @@ class FilmTake {
   async settled(label, step = {}) {
     const limitMs = step.settleMs ?? this.settings.settleMs ?? 8000;
     if (step.readySelector) {
-      await this.page.locator(resolveVars(step.readySelector)).first().waitFor({ state: 'visible', timeout: step.timeout ?? 20_000 });
+      await this.page.locator(locatorText(step.readySelector)).first().waitFor({ state: 'visible', timeout: step.timeout ?? 20_000 });
     }
     await this.page.waitForLoadState('load').catch(() => {});
     await this.page.waitForLoadState('networkidle', { timeout: Math.min(limitMs, 1500) }).catch(() => {});
@@ -227,7 +289,7 @@ class FilmTake {
   }
 
   async target(step, selector = step.selector) {
-    const resolved = resolveVars(selector);
+    const resolved = locatorText(selector);
     const matches = this.page.locator(resolved);
     await matches.first().waitFor({ state: 'visible', timeout: step.timeout ?? 8000 });
     const count = await matches.count();
@@ -237,23 +299,63 @@ class FilmTake {
     return matches.first();
   }
 
-  /** Film an eased scroll that was planned in the page: one plate for each frame. */
-  async scroll(distance, durationMs, label) {
+  /** Film an eased scroll that was planned in `frame`, the page itself by default: one plate for each picture. */
+  async scroll(distance, durationMs, label, frame = this.page) {
     if (distance < 1) return null;
     const { ms, shares } = scrollPlan(distance, durationMs, this.settings.scroll);
     const plates = [];
+    const clock = (action) => this.page.evaluate((name) => window.__demoVideoClock?.[name](), action);
+    await clock('hold');
     for (const share of shares) {
-      await this.page.evaluate(applyScroll, share);
+      await frame.evaluate(applyScroll, share);
+      await this.page.evaluate(painted);
       plates.push(await this.plate());
     }
+    await clock('release');
     plates[plates.length - 1] = await this.settled(label);
     return { ms, plates, distance: Math.round(distance) };
+  }
+
+  /** Bring an element to the middle of the picture at once; the way there is not in the clip. */
+  async placeAt(selector, step = {}) {
+    const target = await this.target({ allowMultiple: true, timeout: step.timeout ?? 20_000 }, selector);
+    await target.evaluate((element, block) => element.scrollIntoView({ block, behavior: 'instant' }), step.align === 'top' ? 'start' : 'center');
+  }
+
+  /** Go through the steps of `film.before` and drop their pictures: the clip starts with what they leave on the page. */
+  async prepare(steps) {
+    for (const [index, step] of steps.entries()) await this.step(step, [index], 'before ');
+    await this.page.mouse.move(0, 0);
+  }
+
+  /** Forget the pictures so far and take the one the clip starts with. */
+  async restart() {
+    for (const file of this.plates) fs.rmSync(path.join(this.directory, file), { force: true });
+    this.plates = [];
+    this.steps = [];
+    this.found = [];
+    this.lastDigest = null;
+    await this.settled('the first page');
+  }
+
+  /** Check the evidence of the definition that belongs after step `index`, or at the end of the take. */
+  async prove(evidence, index) {
+    for (const entry of evidence.filter(({ afterStep }) => (afterStep === 'final' ? undefined : afterStep) === index)) {
+      const found = this.page.locator(locatorText(entry.selector));
+      if (entry.state === 'visible') await found.first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+      const count = await found.count();
+      let problem = count < (entry.minCount ?? 1) || count > (entry.maxCount ?? Infinity) ? `found ${count}` : null;
+      if (!problem && entry.state === 'visible' && !(await found.first().isVisible())) problem = 'not visible';
+      const text = !problem && entry.text ? await found.first().innerText() : '';
+      if (!problem && entry.text && !text.includes(resolveVars(entry.text))) problem = `reads ${JSON.stringify(text.slice(0, 90))}`;
+      if (problem) throw new Error(`evidence ${JSON.stringify(entry.name)}: ${problem} (${entry.selector})`);
+    }
   }
 
   async reveal(target, step, label) {
     if (step.reveal === false) return null;
     const distance = await target.evaluate(planReveal, { margin: step.margin ?? this.settings.scroll?.margin ?? 0.18, align: step.align });
-    return this.scroll(distance, step.scrollMs, label);
+    return this.scroll(distance, step.scrollMs, label, await frameOf(target));
   }
 
   async box(target) {
@@ -297,6 +399,7 @@ class FilmTake {
     const { page } = this;
     if (step.action === 'navigate') {
       await page.goto(resolveVars(step.url), { waitUntil: 'load', timeout: step.timeout ?? 20_000 });
+      if (step.to) await this.placeAt(step.to, step);
       return;
     }
     if (step.action === 'keyboard') {
@@ -351,21 +454,25 @@ class FilmTake {
     return plates;
   }
 
-  async step(step, place) {
-    const label = `step ${place[0] + 1} (${step.action}${step.selector ? ` ${step.selector}` : ''})`;
+  async step(step, place, part = '') {
+    const label = `${part}step ${place[0] + 1} (${step.action}${step.selector ? ` ${step.selector}` : ''})`;
     const entry = { place, action: step.action };
     const before = this.plates.length - 1;
     try {
       await waitBeforeStep(this.page, step);
       if (step.action === 'if') {
         const branch = await conditionMatches(this.page, step.condition) ? 'then' : 'else';
-        for (const [index, nested] of (step[branch] ?? []).entries()) await this.step(nested, [...place, branch, index]);
+        for (const [index, nested] of (step[branch] ?? []).entries()) await this.step(nested, [...place, branch, index], part);
         return;
       }
       if (POINTS_AT.includes(step.action) || ['keyboard', 'navigate'].includes(step.action)) {
         const address = this.page.url();
         await this.act(step, entry, label);
         entry.after = ['hover', 'point'].includes(step.action) ? entry.hover : await this.settled(label, step);
+        if (step.to && ['click', 'clickResponse'].includes(step.action)) {
+          await this.placeAt(step.to, step);
+          entry.after = await this.settled(label);
+        }
         entry.moved = this.page.url() !== address;
         if (entry.point) {
           entry.cursorAfter = await this.page.evaluate(({ x, y }) => window.__demoVideoCursorStyle?.(document.elementFromPoint(x, y)) ?? 'default', entry.point);
@@ -376,7 +483,7 @@ class FilmTake {
         else {
           const by = { x: step.x ?? 0, y: step.y ?? 0 };
           const distance = container ? await container.evaluate(planScroll, by) : await this.page.evaluate(`(${planScroll})(null, ${JSON.stringify(by)})`);
-          entry.scroll = await this.scroll(distance, step.duration, label);
+          entry.scroll = await this.scroll(distance, step.duration, label, container ? await frameOf(container) : undefined);
         }
         entry.after = this.plates.length - 1;
       } else if (['zoom', 'camera', 'spotlight'].includes(step.action)) {
@@ -429,6 +536,7 @@ export async function captureTake(source, directory, options = {}) {
     const { state, setupScroll } = await prepareState(browser, definition);
     const context = await browser.newContext({ ...contextOptions(definition, state), viewport, deviceScaleFactor: scale });
     await context.addInitScript(installCursorStyle, { style: 'default' });
+    await context.addInitScript(installClock);
     if (definition.film?.css) await context.addInitScript(addStyles, definition.film.css);
     if (!definition.setup && definition.cookies?.length) await context.addCookies(definition.cookies);
     const page = await context.newPage();
@@ -436,20 +544,24 @@ export async function captureTake(source, directory, options = {}) {
     await openTarget(page, definition, setupScroll);
     const take = new FilmTake(page, await context.newCDPSession(page), definition, working, scale);
     await take.settled('the first page');
-    if (definition.film?.startAt) {
-      // The clip starts scrolled to this element; the way there is not in it.
-      await (await take.target({ allowMultiple: true }, definition.film.startAt)).evaluate((element) => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
-      take.plates = [];
-      take.lastDigest = null;
-      await take.settled('the first page');
+    const { before, startAt } = definition.film ?? {};
+    if (before) await take.prepare(before);
+    if (startAt) await take.placeAt(startAt);
+    if (before || startAt) await take.restart();
+    for (const [index, step] of (definition.steps ?? []).entries()) {
+      await take.step(step, [index]);
+      await take.prove(definition.evidence ?? [], index);
     }
-    for (const [index, step] of (definition.steps ?? []).entries()) await take.step(step, [index]);
+    await take.prove(definition.evidence ?? []);
     if (take.found.length) {
       throw new Error(`words that must not be seen are on the page:\n  ${[...new Set(take.found)].join('\n  ')}`);
     }
+    // The pictures count as well: a page can change between two takes of the same steps.
+    const pictures = crypto.createHash('sha1');
+    for (const file of take.plates) pictures.update(fs.readFileSync(path.join(working, file)));
     const log = { version: TAKE_VERSION, fingerprint: takeFingerprint(definition), viewport, scale,
       size: { width: Math.round(viewport.width * scale), height: Math.round(viewport.height * scale) },
-      plates: take.plates, steps: take.steps };
+      pictures: pictures.digest('hex'), plates: take.plates, steps: take.steps };
     fs.writeFileSync(path.join(working, 'take.json'), `${JSON.stringify(log, null, 1)}\n`);
   } catch (error) {
     fs.rmSync(working, { recursive: true, force: true });
@@ -457,7 +569,6 @@ export async function captureTake(source, directory, options = {}) {
   } finally {
     await browser.close();
   }
-  fs.rmSync(directory, { recursive: true, force: true });
-  fs.renameSync(working, directory);
+  await moveInto(working, directory);
   return readTake(directory);
 }

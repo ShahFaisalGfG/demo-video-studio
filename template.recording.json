@@ -35,7 +35,7 @@
     {
       "action": "click",
       "selector": "REPLACE_WITH_VERIFIED_SELECTOR",
-      "cue": "open",
+      "arrive": "workflow",
       "narration": "First, open the workflow.",
       "framingSelectors": [
         {

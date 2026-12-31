@@ -5,7 +5,10 @@
 // it was heard when --srt is given. Words spelled alike but said differently
 // (read, record, live) are listed with their phonemes for tense and stress review.
 //
-// Usage: node verify-narration.mjs <recording.json>... [--video final.mp4] [--srt final.srt]
+// A film table (film.mjs) takes the place of the definitions: its scenes with their recordings from `voices` are checked,
+// and what is heard before the first and after the last caption, such as an opening or a song, is left out.
+//
+// Usage: node verify-narration.mjs <recording.json|table.film.json>... [--video final.mp4] [--srt final.srt]
 //   [--model large-v3-turbo] [--max-offset 1.0] [--report report.json] [--no-phonemes] [--report-only]
 
 import fs from 'node:fs';
@@ -15,7 +18,11 @@ import { fileURLToPath } from 'node:url';
 import { demoVideoHome, projectCacheDir } from './lib/npm-env.mjs';
 import { alignEnvironment, ensureAlignEnv } from './lib/align-venv.mjs';
 import { parseSrt } from './lib/captions.mjs';
+import { extraSounds, readTable } from './lib/film-assemble.mjs';
+import { partDefinition, readFlight } from './lib/film-flight.mjs';
+import { clipNarration, findVoice, partOf } from './lib/film-voice.mjs';
 import { kokoroLanguage, kokoroVenvDir } from './lib/kokoro-env.mjs';
+import { readDefinition } from './lib/presets.mjs';
 import { venvPython, venvReady } from './lib/python-venv.mjs';
 import { narrationFingerprint, withUserDefaults } from './lib/user-config.mjs';
 import { narrationLanguage } from './lib/voices.mjs';
@@ -36,7 +43,7 @@ function parseArguments(argv) {
     else if (argument === '--report-only') options.reportOnly = true;
     else options.definitions.push(argument);
   }
-  if (!options.definitions.length) throw new Error('Pass at least one recording definition.');
+  if (!options.definitions.length) throw new Error('Pass at least one recording definition or film table.');
   if (!Number.isFinite(options.maxOffset) || options.maxOffset <= 0) throw new Error('--max-offset must be positive.');
   if (options.srt && !options.video) throw new Error('--srt checks the finished soundtrack; pass --video as well.');
   return options;
@@ -56,6 +63,45 @@ function loadClips(definitionPath, projectCache) {
       clone: entry.clone }));
 }
 
+/** Narrated scenes of a film table with the recording each of them uses, and the sounds whose words the table gives. */
+function filmScenes(file) {
+  const table = readTable(file);
+  const clipOf = (name, definition, base, voice) => {
+    const { text, spoken } = clipNarration(definition, base);
+    if (!text) return [];
+    const audio = voice ? table.at(voice) : findVoice(table.voices, name);
+    if (!audio) throw new Error(`Scene ${name} has no recording in ${table.voices.join(' or ')}.`);
+    return [{ config: definition.narrationConfig, clip: { name, audio, text, spoken } }];
+  };
+  const soundsOf = (scene) => extraSounds(table, scene).flatMap((sound, index) => {
+    const { text } = scene.sounds[index];
+    return text ? [{ config: table.narrationConfig, clip: { name: `${scene.id} sound ${index + 1}`,
+      audio: partOf(sound.file, sound.fromMs, sound.durationMs, path.join(table.work, 'words')), text, spoken: text } }] : [];
+  });
+  return table.scenes.flatMap((scene) => [...soundsOf(scene), ...narrated(scene)]);
+
+  function narrated(scene) {
+    if (scene.flight) {
+      const flight = scene.light ? { parts: [] } : readFlight(table.at(scene.flight));
+      return flight.parts.flatMap((part) => clipOf(part.id, partDefinition(flight, part), path.dirname(table.at(scene.flight))));
+    }
+    const definition = scene.recording ? readDefinition(table.at(scene.recording)) : { steps: [{ narration: scene.narration }] };
+    return clipOf(scene.id, definition, path.dirname(table.at(scene.recording) ?? file), scene.voice);
+  }
+}
+
+/** The clips to check and the narration settings they were made with. */
+function readSources(files, projectCache) {
+  const sources = files.map((file) => {
+    const definition = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!definition.scenes) return { film: false, configs: [definition.narrationConfig], clips: loadClips(file, projectCache) };
+    const scenes = filmScenes(file);
+    return { film: true, configs: scenes.map((scene) => scene.config), clips: scenes.map((scene) => scene.clip) };
+  });
+  return { film: sources.some((source) => source.film), clips: sources.flatMap((source) => source.clips),
+    configs: sources.flatMap((source) => source.configs).map((config) => withUserDefaults(config ?? {})) };
+}
+
 function runPython(python, script, input, output, env) {
   fs.writeFileSync(input.path, JSON.stringify(input.data, null, 2));
   execFileSync(python, ['-I', path.join(scripts, script), input.path, output], { stdio: 'inherit', env });
@@ -67,12 +113,11 @@ function verify(options) {
   const work = path.join(projectCache, 'narration-verification');
   fs.mkdirSync(work, { recursive: true });
   const definitions = options.definitions.map((file) => path.resolve(file));
-  const configs = definitions.map((file) => withUserDefaults(JSON.parse(fs.readFileSync(file, 'utf8')).narrationConfig ?? {}));
+  const { film, clips, configs } = readSources(definitions, projectCache);
   const languages = [...new Set(configs.map(narrationLanguage))];
   if (languages.length > 1) throw new Error(`Check one language at a time; these definitions speak ${languages.join(' and ')}.`);
-  const clips = definitions.flatMap((file) => loadClips(file, projectCache));
-  const cues = options.srt
-    ? parseSrt(fs.readFileSync(options.srt, 'utf8')).map((cue) => ({ text: cue.text, start: cue.start }))
+  const captions = options.srt ? parseSrt(fs.readFileSync(options.srt, 'utf8')) : null;
+  const cues = captions ? captions.map((cue) => ({ text: cue.text, start: cue.start }))
     : clips.map((clip) => ({ text: clip.text, start: null }));
   const { pythonBin } = ensureAlignEnv();
   console.log(`[verify-narration] transcribing ${clips.length} clip(s)${options.video ? ' and the soundtrack' : ''} `
@@ -80,7 +125,7 @@ function verify(options) {
   const report = runPython(pythonBin, 'verify-narration.py', {
     path: path.join(work, 'request.json'),
     data: { model: options.model, language: languages[0], clips, video: options.video ? path.resolve(options.video) : null, cues,
-      maxOffset: options.maxOffset, equivalents: Object.assign({}, ...configs.map((cfg) => cfg.asrEquivalents ?? {})) },
+      window: film && captions?.length ? [captions[0].start - 1, captions.at(-1).end + 1] : null, maxOffset: options.maxOffset, equivalents: Object.assign({}, ...configs.map((cfg) => cfg.asrEquivalents ?? {})) },
   }, path.join(work, 'asr-report.json'), alignEnvironment());
   if (options.noPhonemes) report.phonemes = 'skipped';
   else if (venvReady(kokoroVenvDir(), ['kokoro_onnx'])) {
@@ -107,7 +152,7 @@ function verify(options) {
 }
 
 if (process.argv.length < 3 || process.argv.includes('--help')) {
-  console.log('Usage: node verify-narration.mjs <recording.json>... [--video final.mp4] [--srt final.srt] '
+  console.log('Usage: node verify-narration.mjs <recording.json|table.film.json>... [--video final.mp4] [--srt final.srt] '
     + '[--model large-v3-turbo] [--max-offset 1.0] [--report report.json] [--no-phonemes] [--report-only]');
   process.exit(process.argv.includes('--help') ? 0 : 1);
 }

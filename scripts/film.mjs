@@ -4,7 +4,7 @@
 //   node film.mjs render  <name.recording.json> [--takes <folder>] [--voice <file>] [--output <file.mp4>] [--draft]
 //   node film.mjs voice   <table.json> [--voices <folder>] [--only <scene,...>]   speak the draft voice of every scene
 //   node film.mjs build   <table.json> [--voices <folder>[,<folder>]] [--only <scene,...>] [--record <scene,...>] [--draft] [--output <file.mp4>]
-//   node film.mjs plan    <table.json> [--voices <folder>[,<folder>]]     lengths and warnings, without drawing
+//   node film.mjs plan    <table.json> [--voices <folder>[,<folder>]] [--steps] [--captions]   lengths, warnings, captions, without drawing
 //   node film.mjs check   <name.recording.json> <video> [--takes <folder>] [--voice <file>]   the motion check
 //
 // --base-url <url> sets DEMO_BASE_URL for the definitions, as in the other steps. See references/film.md.
@@ -15,11 +15,12 @@ import { takeBaseUrl } from './lib/base-url.mjs';
 import { browsersDir, demoVideoHome } from './lib/npm-env.mjs';
 
 process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH ?? browsersDir(demoVideoHome());
-const { buildVideo, planVideo, readTable, sceneDefinition, takeFor } = await import('./lib/film-assemble.mjs');
+const { buildVideo, captionCues, planVideo, readTable, sceneDefinition, takeFor } = await import('./lib/film-assemble.mjs');
 const { isFilm } = await import('./lib/film-capture.mjs');
 const { checkClip, checkTimeline } = await import('./lib/film-check.mjs');
 const { scheduleTake } = await import('./lib/film-schedule.mjs');
 const { clipNarration, readVoice, speakClip } = await import('./lib/film-voice.mjs');
+const { partDefinition, readFlight } = await import('./lib/film-flight.mjs');
 const { openFilmRenderer } = await import('./lib/film-render.mjs');
 const { readDefinition } = await import('./lib/presets.mjs');
 const { withUserDefaults } = await import('./lib/user-config.mjs');
@@ -28,7 +29,7 @@ const { disposeSynthesizer } = await import('./lib/synthesize.mjs');
 takeBaseUrl();
 const { values, positionals: [command, file, video] } = parseArgs({ allowPositionals: true, options: {
   takes: { type: 'string' }, voice: { type: 'string' }, voices: { type: 'string' }, output: { type: 'string' },
-  only: { type: 'string' }, record: { type: 'string' }, draft: { type: 'boolean' }, help: { type: 'boolean' } } });
+  only: { type: 'string' }, record: { type: 'string' }, draft: { type: 'boolean' }, steps: { type: 'boolean' }, captions: { type: 'boolean' }, help: { type: 'boolean' } } });
 const listed = (value) => value?.split(',').map((entry) => entry.trim()).filter(Boolean);
 const seconds = (frames, fps) => (frames / fps).toFixed(1);
 
@@ -48,6 +49,14 @@ function report(result) {
   for (const problem of result.problems) console.error(`[film] problem: ${problem}`);
   console.log(`[film] ${result.passed ? 'motion check passed' : 'motion check failed'}: ${JSON.stringify(result.numbers)}`);
   if (!result.passed) process.exitCode = 1;
+}
+
+/** When every step sets off and lands, and the word it lands on, in seconds of its clip. */
+function printSteps(timeline) {
+  const time = (ms) => (ms / 1000).toFixed(2).padStart(6);
+  for (const { step, action, from, lands, phrase, at } of timeline?.sync ?? []) {
+    console.log(`${' '.repeat(12)}step ${String(step).padEnd(3)}${action.padEnd(10)}${time(from)} -> ${time(lands)}${phrase ? `  ${JSON.stringify(phrase)} at ${time(at).trim()}` : ''}`);
+  }
 }
 
 const commands = {
@@ -75,7 +84,17 @@ const commands = {
     const only = listed(values.only);
     try {
       for (const scene of table.scenes) {
-        if (scene.kind !== 'recording' || (only && !only.includes(scene.id))) continue;
+        if (only && !only.includes(scene.id)) continue;
+        if (scene.kind === 'flight' && !scene.light) {
+          const flight = readFlight(table.at(scene.flight));
+          for (const part of flight.parts.filter((item) => item.narration)) {
+            const definition = partDefinition(flight, part);
+            definition.narrationConfig = withUserDefaults({ ...table.narrationConfig, ...definition.narrationConfig });
+            const spoken = await speakClip(definition, part.id, table.voices.at(-1), path.dirname(table.at(scene.flight)));
+            console.log(`[film] ${part.id}: ${spoken.kept ? 'kept' : 'spoken'} ${spoken.file}`);
+          }
+        }
+        if (scene.kind !== 'recording') continue;
         const definition = sceneDefinition(table, scene);
         definition.narrationConfig = withUserDefaults({ ...table.narrationConfig, ...definition.narrationConfig });
         const base = path.dirname(table.at(scene.recording));
@@ -92,7 +111,13 @@ const commands = {
     const plan = await planVideo(table);
     for (const scene of plan.scenes) {
       console.log(`${seconds(scene.start, plan.fps).padStart(7)}  ${seconds(scene.frames, plan.fps).padStart(6)} s  ${scene.id.padEnd(14)} ${scene.warnings.join('; ')}`);
+      if (values.steps) printSteps(scene.timeline);
+      if (values.steps) for (const stop of scene.plan?.voice?.length ? scene.plan.stops : []) {
+        const light = scene.plan.lights[stop.light];
+        console.log(`${' '.repeat(12)}${light.name}: opens ${(stop.open / 1000).toFixed(2)}, ${light.steps.map((step, index) => `${step.text.replace('\n', ' ')} ${(stop.lands[index] / 1000).toFixed(2)}`).join(', ')}`);
+      }
     }
+    if (values.captions) for (const cue of captionCues(table, plan).cues) console.log(`${cue.start.toFixed(2).padStart(7)} -> ${cue.end.toFixed(2).padStart(7)}  ${cue.text.replace('\n', ' / ')}`);
     console.log(`${seconds(plan.frames, plan.fps)} s in ${plan.scenes.length} scenes`);
   },
   async build() {

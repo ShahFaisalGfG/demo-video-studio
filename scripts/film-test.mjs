@@ -20,9 +20,14 @@ const { seededRandom } = await import('./lib/human-cursor.mjs');
 const { captureTake, forbiddenWords, readTake, takeFingerprint } = await import('./lib/film-capture.mjs');
 const { frameAt, scheduleTake } = await import('./lib/film-schedule.mjs');
 const { applyWords, openFilmRenderer } = await import('./lib/film-render.mjs');
+const { checkFlight, planCard, planFlight, readFlight, writeWind } = await import('./lib/film-flight.mjs');
+const { ICONS } = await import('./lib/flight-icons.mjs');
+const { cameraAt: flightCamera, eyeOf, linePieces, onPicture, placeLights } = await import('./lib/flight-motion.mjs');
+const { sentenceCaptions } = await import('./lib/word-timings.mjs');
 const { changedWords } = await import('./lib/film-compositor.mjs');
 const { TREMBLE_LIMIT, checkClip, checkTimeline, measureTremble } = await import('./lib/film-check.mjs');
 const { buildVideo, readTable } = await import('./lib/film-assemble.mjs');
+const { mediaMs, spaceSentences } = await import('./lib/film-voice.mjs');
 const { definitionHash, readDefinition } = await import('./lib/presets.mjs');
 
 const SIZE = { width: 640, height: 360 };
@@ -38,6 +43,24 @@ const LONG_PAGE = `<!doctype html><style>body{margin:0;background:#101a2e;color:
   background:#ff0000}main{height:3000px;position:relative}main>*{position:absolute;left:100px;width:300px;height:100px;border:0}#early{top:900px;background:#00ff00}
   #late{top:2200px;background:#0000ff;color:#fff}#badge{position:fixed;left:0;bottom:0;width:60px;height:60px;background:#ffffff}</style><header></header>
   <main><button id="early">Early</button><button id="late" onclick="this.outerHTML = '<div id=late></div>'">Late</button></main><div id="badge"></div>`;
+
+/** A page with a panel to open, a preview in a frame, a fixed header, and a clock of its own. */
+const FRAME_PAGE = `<!doctype html><style>body{margin:0;height:2600px;background:#101a2e;color:#dfe8f6;font:15px Arial}header{position:sticky;top:0;height:60px;background:#345}
+  #panel,#rows{position:absolute;left:40px}#panel{top:100px}#rows{top:1500px}iframe{width:300px;height:120px;border:0;background:#fff}</style><header>Tours</header>
+  <button id="open" onclick="document.getElementById('panel').hidden = false">Open</button><p id="age"></p>
+  <div id="panel" hidden><iframe title="Preview" sandbox="" srcdoc="<p id=hello style='margin:400px 20px 200px'>Hello Sam</p>"></iframe></div><h2 id="rows">Rows</h2>
+  <script>const opened = Date.now(); const age = document.getElementById('age');
+  setInterval(() => { const text = Date.now() - opened < 60000 ? 'Live' : 'Old'; if (age.textContent !== text) age.textContent = text; }, 50);</script>`;
+
+/** Two lights with their steps, an opening, and a close; every word is timed at 300 ms. */
+const FLIGHT = { colors: { line: '#e9b44c' }, lights: [
+  { id: 'plan', name: 'PLAN', symbol: 'lens', color: '#a9c6ff', steps: [{ text: 'The list', icon: 'list' }, { text: 'The check', icon: 'check' }] },
+  { id: 'ship', name: 'SHIP', symbol: 'plane', steps: [{ text: 'Packed', icon: 'book' }, { text: 'On its way', icon: 'send' }, { text: 'It rings', icon: 'tell' }] }],
+parts: [{ id: 'P1', show: 'gather', at: 'Two', narration: 'This is the work. Two parts.' },
+  { id: 'P2', show: 'plan', at: 'plan', steps: ['list', 'check'], narration: 'First I plan. I read the list and I check it.' },
+  { id: 'P3', show: 'ship', at: 'ship', steps: ['pack', 'send', null], narration: 'Then I ship. I pack it and I send it.' },
+  { id: 'P4', show: 'circle', run: 'whole', dive: 'start', narration: 'That is the whole work. Let us start.' }] };
+const timed = (text, from = 0) => text.split(' ').map((word, index) => ({ text: word, start: from + index * 0.3, end: from + index * 0.3 + 0.24 }));
 
 function definitionFor(url) {
   return { motion: 'film', url, viewport: { width: 800, height: 450 }, outputSize: SIZE, colorScheme: 'dark',
@@ -95,6 +118,16 @@ function checkWords() {
   assert.deepEqual(picture, next);
   assert.ok(message.length < next.length / 2, 'only what changed is sent');
   assert.equal(changedWords(next, next, new Uint32Array(8)).length, 0);
+}
+
+function checkPauses(root) {
+  const file = path.join(root, 'pauses.wav');
+  execFileSync(ffmpegPath, ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', "sine=frequency=300:duration=3,volume='if(between(t,1,1.1),0,1)':eval=frame", '-ar', '24000', '-ac', '1', file]);
+  const words = [{ text: 'One.', start: 0, end: 1 }, { text: 'Two', start: 1.1, end: 2 }, { text: 'three.', start: 2, end: 3 }];
+  const spaced = spaceSentences(file, words, 600);
+  assert.deepEqual(spaced.map((word) => word.start), [0, 1.6, 2.5], 'a sentence starts after its pause, and only a sentence');
+  assert.ok(Math.abs(mediaMs(file) - 3500) < 5, 'the recording is longer by the pause');
+  assert.equal(spaceSentences(file, spaced, 400), spaced, 'a longer pause stays');
 }
 
 function checkShared(root) {
@@ -156,6 +189,27 @@ async function checkWindow(url, root) {
   assert.deepEqual({ x: timeline.pointer.origin.x, y: timeline.pointer.origin.y }, { x: 500, y: 300 }, 'the pointer starts where it is told');
   const [spot] = timeline.spotlights;
   assert.ok(spot.at < timeline.views[0].at + timeline.views[0].ms, 'a spotlight comes up while the camera moves in');
+  const back = await captureTake({ ...definition, steps: [{ action: 'click', selector: '#late', to: '#early' }] }, path.join(root, 'captures', 'window-back'));
+  assert.ok(near(plateColor(back, back.steps[0].after, { x: 110, y: 225 }), [0, 255, 0]), 'a click with `to` ends with that element in the middle');
+}
+
+/** Steps off camera, a target inside a frame, evidence, and a heading below a header that stays. */
+async function checkPrepared(url, root) {
+  const definition = { motion: 'film', url, viewport: { width: 800, height: 450 }, outputSize: SIZE,
+    film: { captureScale: 1.2, before: [{ action: 'click', selector: '#open' }] },
+    evidence: [{ name: 'greeting', selector: 'iframe >>> #hello', text: 'Sam', afterStep: 0 }, { name: 'page', selector: '#age', text: 'Live' }],
+    steps: [{ action: 'point', selector: 'iframe >>> #hello', narration: 'Here is the greeting.' },
+      { action: 'scroll', to: '#rows', align: 'top', narration: 'These are the rows.' }, { action: 'point', selector: '#rows', reveal: false }] };
+  const directory = path.join(root, 'captures', 'prepared');
+  const take = await captureTake(definition, directory);
+  const [greeting, , rows] = take.steps;
+  assert.equal(take.steps.length, 3, 'steps off camera are not in the take');
+  assert.ok(greeting.box.y > 100 && greeting.box.y + greeting.box.height < 220, 'an element in a frame is scrolled to and placed on the page');
+  assert.ok(greeting.scroll.distance > 100, 'the scroll happens inside the frame');
+  assert.ok(Math.abs(rows.box.y - 84) < 2, 'a heading comes to rest below the header, not behind it');
+  assert.notEqual(takeFingerprint({ ...definition, evidence: [] }), take.fingerprint, 'other evidence needs a new take');
+  const wrong = { ...definition, evidence: [{ name: 'greeting', selector: 'iframe >>> #hello', text: 'Alex' }] };
+  await assert.rejects(captureTake(wrong, directory), /evidence "greeting": reads "Hello Sam"/);
 }
 
 function checkSchedule(take, definition) {
@@ -173,6 +227,19 @@ function checkSchedule(take, definition) {
   const at = (page.at * short.fps) / 1000;
   const [before, first, second] = [at - 1, at, at + 1].map((frame) => frameAt(short, Math.round(frame)));
   assert.ok(first.to === before.to && !first.mix && second.to === page.plate && second.mix > 0 && second.mix < 0.05, 'a mix starts from the picture before it');
+  const landing = { ...definition, steps: [definition.steps[0], definition.steps[1], { ...definition.steps[2], arrive: 'one of' }] };
+  for (const voice of [{ durationMs: 16_000, words: evenWords(text, 16) }, { parts: [{ durationMs: 3000 }, { durationMs: 2000 }] }]) {
+    const timeline = scheduleTake(take, landing, { voice });
+    const { at, lands, from } = timeline.sync.at(-1);
+    assert.ok(from < at && Math.abs(lands - at) < 40, 'a step with `arrive` is there when its phrase is spoken');
+    assert.deepEqual([timeline.warnings, checkTimeline(timeline).problems], [[], []]);
+  }
+  const rushed = scheduleTake(take, landing, { voice: { durationMs: 3000, words: evenWords(text, 3) } });
+  assert.match(rushed.warnings.at(-1), /after "one of"/, 'a step that cannot be there in time says so');
+  const still = { ...take, steps: take.steps.map((entry) => (entry.action === 'click' ? { ...entry, after: entry.hover } : entry)) };
+  const waits = { ...definition, steps: definition.steps.map((step) => (step.action === 'click' ? { ...step, readySelector: '#there' } : step)) };
+  assert.ok(scheduleTake(still, waits).warnings.some((warning) => /changed nothing/.test(warning)), 'a click without a result says so');
+  assert.ok(!scheduleTake(take, waits).warnings.some((warning) => /changed nothing/.test(warning)));
   assert.throws(() => scheduleTake(take, { ...definition, steps: [{ ...definition.steps[0], cue: 'nowhere' }, ...definition.steps.slice(1)] },
     { voice: { durationMs: 3000, words: evenWords(text, 3) } }), /cue/);
   assert.throws(() => scheduleTake(take, definition, { voice: { durationMs: 3000, words: evenWords('two words', 3) } }), /words/);
@@ -276,28 +343,105 @@ async function checkBuild(definition, root) {
   assert.equal(draft.scenes[0].frames, 60, 'a part of a video fills the time it is given');
   assert.equal(draft.scenes[2].start, draft.scenes[1].start + draft.scenes[1].frames - 15, 'neighbours overlap by their transition');
   assert.match(fs.readFileSync(draft.output.replace('.mp4', '.srt'), 'utf8'), /First load the orders\./);
-  const final = await buildVideo(readTable(table, { voices: [path.join(root, 'voice', 'final'), path.join(root, 'voice', 'draft')], output: path.join(root, 'output', 'final.mp4') }), { log });
+  const finished = () => buildVideo(readTable(table, { voices: [path.join(root, 'voice', 'final'), path.join(root, 'voice', 'draft')], output: path.join(root, 'output', 'final.mp4') }), { log });
+  const final = await finished();
   assert.equal(final.scenes[2].recorded, false, 'a new voice needs no new take');
   assert.deepEqual(final.scenes.map((scene) => scene.drawn), [false, false, true], 'only the scene with the new voice is drawn again');
   assert.ok(final.scenes[2].frames >= 9 * 60, 'the clip is as long as its longer voice');
+  const filmed = path.join(final.scenes[2].take.directory, 'take.json');
+  const kept = JSON.parse(fs.readFileSync(filmed, 'utf8'));
+  assert.match(kept.pictures, /^[0-9a-f]{40}$/);
+  const drawn = async () => (await finished()).scenes.map((scene) => scene.drawn);
+  assert.deepEqual(await drawn(), [false, false, false], 'nothing changed, nothing is drawn');
+  fs.writeFileSync(filmed, `${JSON.stringify({ ...kept, pictures: 'of another day' }, null, 1)}\n`);
+  assert.deepEqual(await drawn(), [false, false, true], 'other pictures of the same steps are drawn again');
   assert.equal(Number(streams(final.output)[0].nb_read_packets), final.frames);
+}
+
+/** A flight through two lights: steps on their words, an even camera, readable steps, and moving icons. */
+async function checkFlightScene(root) {
+  const file = path.join(root, 'work.flight.json');
+  fs.writeFileSync(file, JSON.stringify(FLIGHT));
+  const flight = readFlight(file);
+  const voices = new Map(flight.parts.map((part) => { const words = timed(part.narration); return [part.id, { file: 'none.wav', words, durationMs: words.at(-1).end * 1000 + 200 }]; }));
+  const opening = { x: 24, y: 14, width: 592, height: 332, radius: 6 };
+  const plan = planFlight(flight, voices, { size: SIZE, fps: 60, opening });
+  assert.deepEqual(checkFlight(plan), []);
+  const spoken = (id, word) => plan.voice.find((voice) => voice.id === id).at + voices.get(id).words.find((item) => item.text.startsWith(word)).start * 1000;
+  assert.ok(Math.abs(plan.stops[0].lands[0] - spoken('P2', 'list')) < 1, 'a step lands on its word');
+  assert.ok(Math.abs(plan.stops[1].lands[1] - spoken('P3', 'send')) < 1);
+  assert.ok(plan.stops[1].lands[2] > spoken('P3', 'send') + 420, 'a step without a word comes after the voice');
+  const places = placeLights(plan.lights);
+  const held = planFlight(flight, voices, { size: SIZE, fps: 60, opening, holdMs: 250 });
+  const start = eyeOf(flightCamera(held, places, 0)).at;
+  assert.deepEqual(checkFlight(held), []);
+  assert.deepEqual(eyeOf(flightCamera(held, places, 250)).at, start, 'the camera stands while a clip dissolves into the window');
+  assert.notDeepEqual(eyeOf(flightCamera(held, places, 700)).at, start);
+  plan.stops.forEach((stop) => {
+    const eye = eyeOf(flightCamera(plan, places, stop.lands.at(-1)));
+    for (const station of [places[stop.light].light, ...places[stop.light].stations]) {
+      const at = onPicture(eye, station, SIZE);
+      assert.ok(at.x > 30 && at.x < SIZE.width - 30 && at.y > 30 && at.y < SIZE.height - 60, 'the light and its steps are in the picture');
+    }
+  });
+  assert.ok(linePieces(plan, places).every((piece) => piece.points.flat().every(Number.isFinite)));
+  for (const [name, icon] of Object.entries(ICONS)) {
+    const [first, later] = [icon(0.4), icon(1.3)];
+    assert.ok([...first, ...later].every((line) => Number.isFinite(line.light) && line.points.flat().every((value) => Math.abs(value) < 1.45)), `the icon ${name} stays in its box`);
+    assert.notDeepEqual(first, later, `the icon ${name} moves`);
+  }
+  assert.throws(() => planFlight({ ...flight, parts: [{ ...flight.parts[1], steps: ['missing', 'check'] }] }, voices, { size: SIZE, fps: 60 }), /missing/);
+  const wind = writeWind({ ...plan, ms: 4000 }, path.join(root, 'wind.wav'));
+  assert.ok(Math.abs(mediaMs(wind) - 4000) < 5);
+
+  const renderer = await openFilmRenderer(SIZE);
+  try {
+    const output = path.join(root, 'flight.mkv');
+    const land = plan.stops[0].lands[1];
+    await renderer.flight({ ...plan, voice: null, window: null, startMs: land - 200 }, 30, null, output);
+    assert.equal(Number(streams(output)[0].nb_read_packets), 30);
+    const [before, after] = [0, 29].map((frame) => execFileSync(ffmpegPath, ['-loglevel', 'error', '-ss', String(frame / 60), '-i', output, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], { maxBuffer: 1 << 26 }));
+    const station = onPicture(eyeOf(flightCamera(plan, places, land + 280)), places[0].stations[1], SIZE);
+    const light = (picture) => { let sum = 0; for (let y = -12; y <= 12; y += 1) for (let x = -12; x <= 12; x += 1) sum += picture[(Math.round(station.y) + y) * SIZE.width + Math.round(station.x) + x]; return sum / 625; };
+    assert.ok(light(after) > light(before) + 12, `the step lights up on its word: ${light(before).toFixed(0)} to ${light(after).toFixed(0)}`);
+    const card = planCard(flight, 'ship', 500, { fps: 60 });
+    await renderer.flight(card, 30, null, path.join(root, 'flight-card.mkv'));
+    assert.equal(planCard(flight, 'plan', 500, { fps: 60, after: plan, overlapMs: 250 }).startMs, plan.ms - 250, 'the card after a flight goes on from where it ended');
+  } finally {
+    await renderer.close();
+  }
+}
+
+/** Captions by sentence: no leftovers, no end of a sentence before the start of the next. */
+function checkSentences() {
+  const cues = (text, options) => sentenceCaptions(timed(text), options).map((cue) => cue.text.replace('\n', ' '));
+  assert.deepEqual(cues('Then I look for the order. The newest one, from the right shop, with an address that has already been checked twice.'),
+    ['Then I look for the order.', 'The newest one, from the right shop,', 'with an address that has already been checked twice.']);
+  assert.deepEqual(cues('Every order has a page. It shows what was bought, and how much of it can still go out today. When it runs low, I say so.'),
+    ['Every order has a page.', 'It shows what was bought, and how much of it can still go out today.', 'When it runs low, I say so.']);
+  assert.deepEqual(cues('When two orders look alike, I do not guess. I ask.'), ['When two orders look alike, I do not guess. I ask.']);
+  assert.deepEqual(cues('Open it, and all of it is there. The date. The name. The price.'), ['Open it, and all of it is there.', 'The date. The name. The price.']);
 }
 
 /** Run every film test in a folder of its own. */
 export async function testFilm() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-video-film-test-'));
-  const server = http.createServer((request, response) => { response.writeHead(200, { 'Content-Type': 'text/html' }); response.end(request.url === '/long' ? LONG_PAGE : PAGE); });
+  const server = http.createServer((request, response) => { response.writeHead(200, { 'Content-Type': 'text/html' }); response.end({ '/long': LONG_PAGE, '/frame': FRAME_PAGE }[request.url] ?? PAGE); });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   try {
     checkMovement();
     checkWords();
     checkShared(root);
+    checkPauses(root);
+    checkSentences();
     const definition = definitionFor(`http://127.0.0.1:${server.address().port}`);
     const take = await checkTake(definition, root);
     checkSchedule(take, definition);
     await checkWindow(`${definition.url}/long`, root);
+    await checkPrepared(`${definition.url}/frame`, root);
     await checkDrawing(take, definition, root);
     await checkTall(definition.url, root);
+    await checkFlightScene(root);
     await checkBuild(definition, root);
     console.log('[film-test] passed.');
   } finally {

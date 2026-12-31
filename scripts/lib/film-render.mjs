@@ -18,7 +18,9 @@ import { filmLayout, frameAt } from './film-schedule.mjs';
 import { browsersDir, demoVideoHome } from './npm-env.mjs';
 import { headlineHtml } from './sharp-capture.mjs';
 
-const COMPOSITOR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'film-compositor.mjs');
+const LIB = path.dirname(fileURLToPath(import.meta.url));
+/** The modules the page loads; nothing else of this folder is served. */
+const MODULES = ['film-compositor.mjs', 'flight-scene.mjs', 'flight-icons.mjs', 'flight-motion.mjs', 'film-ease.mjs'];
 const SOCKET_KEY = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 export const COLOR_ARGS = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709'];
 const LOOK = { color: '#111a2e', edge: '#070b16', glow: { color: 'rgba(86, 120, 190, 0.22)', x: 0.5, y: 0.35, width: 0.7, height: 0.7 },
@@ -139,7 +141,7 @@ export async function openFilmRenderer(size) {
   let onLost = () => {};
   const server = http.createServer((request, response) => {
     const [, key, name, place] = request.url.split('/');
-    const file = key !== token ? null : name === 'compositor.mjs' ? COMPOSITOR : name === 'file' ? files[Number(place)] : null;
+    const file = key !== token ? null : MODULES.includes(name) ? path.join(LIB, name) : name === 'file' ? files[Number(place)] : null;
     if (key === token && name === 'page') { response.setHeader('content-type', 'text/html'); response.end('<!doctype html><title>film</title>'); return; }
     if (!file) { response.statusCode = 404; response.end(); return; }
     response.setHeader('content-type', name === 'file' ? 'image/png' : 'text/javascript');
@@ -167,7 +169,7 @@ export async function openFilmRenderer(size) {
       const { openCompositor } = await import(source);
       window.compositor = await openCompositor({ size: frame, socketUrl });
       return window.compositor.renderer;
-    }, { source: `http://${address}/compositor.mjs`, socketUrl: `ws://${address}/frames`, frame: size });
+    }, { source: `http://${address}/film-compositor.mjs`, socketUrl: `ws://${address}/frames`, frame: size });
   } catch (error) {
     await close();
     throw error;
@@ -186,18 +188,19 @@ export async function openFilmRenderer(size) {
     encoder.stdin.on('error', (error) => { failure ??= error; });
     const closed = once(encoder, 'close');
     const picture = new Uint32Array((size.width * size.height * 3) / 8);
+    const expected = job.plan ? job.frames : job.frames.length;
     let arrived;
     const all = new Promise((resolve) => { arrived = resolve; });
     onFrame = async (message) => {
       frames += 1;
       applyWords(message, picture);
       if (!failure && !encoder.stdin.write(Buffer.from(picture.slice().buffer))) await Promise.race([once(encoder.stdin, 'drain').catch(() => {}), closed]);
-      if (frames === job.frames.length) arrived();
+      if (frames === expected) arrived();
     };
     onLost = () => { failure ??= new Error('The browser stopped sending frames.'); arrived(); };
     files = job.files;
     try {
-      await page.evaluate((data) => window.compositor.render(data), { ...job, files: undefined });
+      await page.evaluate((data) => (data.plan ? window.compositor.flight(data) : window.compositor.render(data)), { ...job, files: undefined });
       await all;
     } finally {
       onLost = () => {};
@@ -205,7 +208,7 @@ export async function openFilmRenderer(size) {
     }
     const [code] = await closed;
     if (failure || code !== 0) throw new Error(`The clip was not written: ${trouble.trim().slice(-400) || failure?.message}`);
-    if (frames !== job.frames.length) throw new Error(`The clip has ${frames} of ${job.frames.length} frames.`);
+    if (frames !== expected) throw new Error(`The clip has ${frames} of ${expected} frames.`);
     return { output, frames, fps: job.fps };
   };
   const addresses = (list) => list.map((_, index) => `http://${address}/file/${index}`);
@@ -231,6 +234,11 @@ export async function openFilmRenderer(size) {
       } finally {
         for (const file of pictures) fs.rmSync(file, { force: true });
       }
+    },
+    /** Render a planned flight scene, or a card of one; `opening` is the picture of the window it starts from. */
+    async flight(plan, frames, opening, output, options) {
+      const files = opening ? [opening] : [];
+      return write({ plan, frames, fps: plan.fps, files, opening: opening ? addresses(files)[0] : null }, output, options);
     },
     /** Render a moving card; the pictures of its text go to `folder`. */
     async card(card, film, { durationMs, fps, folder, name }, output, options) {

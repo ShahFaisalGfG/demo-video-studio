@@ -17,15 +17,17 @@ import { formatSrt } from './captions.mjs';
 import { captureTake, isFilm, readTake, takeFingerprint } from './film-capture.mjs';
 import { checkClip, checkTimeline } from './film-check.mjs';
 import { FILM_FPS } from './film-motion.mjs';
+import { checkFlight, partDefinition, planCard, planFlight, readFlight, writeWind } from './film-flight.mjs';
 import { COLOR_ARGS, cutTimes, openFilmRenderer } from './film-render.mjs';
 import { frameAt, scheduleTake } from './film-schedule.mjs';
-import { clipNarration, findVoice, mediaMs, readVoice } from './film-voice.mjs';
+import { clipNarration, findVoice, mediaMs, readVoice, wordsInPart } from './film-voice.mjs';
 import { readDefinition } from './presets.mjs';
-import { groupCaptions, readWordsFile, writeChapters, writeWords } from './word-timings.mjs';
+import { groupCaptions, readWordsFile, sentenceCaptions, writeChapters, writeWords } from './word-timings.mjs';
 
 const run = promisify(execFile);
 const LIB = path.dirname(fileURLToPath(import.meta.url));
 const DRAWING = ['film-compositor.mjs', 'film-render.mjs', 'film-cards.mjs', 'cards.mjs'];
+const FLYING = ['film-ease.mjs', 'flight-scene.mjs', 'flight-icons.mjs', 'flight-motion.mjs'];
 const KEPT = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '8', '-bf', '0', '-pix_fmt', 'yuv420p', ...COLOR_ARGS];
 const STILLS = ['.png', '.jpg', '.jpeg', '.webp'];
 const DRAFT = { fps: 30, quality: { crf: 24, preset: 'veryfast' } };
@@ -47,8 +49,8 @@ export function readTable(file, options = {}) {
   const size = table.size ?? { width: 2560, height: 1440 };
   const seen = new Set();
   const scenes = (table.scenes ?? []).map((scene, index) => {
-    const kinds = ['recording', 'card', 'video'].filter((kind) => scene[kind]);
-    if (kinds.length !== 1) throw new Error(`Scene ${index + 1} needs one of "recording", "card", or "video".`);
+    const kinds = ['recording', 'card', 'video', 'flight'].filter((kind) => scene[kind]);
+    if (kinds.length !== 1) throw new Error(`Scene ${index + 1} needs one of "recording", "card", "video", or "flight".`);
     const id = scene.id ?? (scene.recording ? path.basename(scene.recording).replace(/\.recording\.json$/, '') : `${kinds[0]}-${index + 1}`);
     if (!/^[\w.-]+$/.test(id)) throw new Error(`The scene name "${id}" may hold letters, digits, dots, dashes, and underscores.`);
     if (seen.has(id)) throw new Error(`Two scenes are named "${id}".`);
@@ -103,13 +105,48 @@ function videoPart(table, scene) {
   return { file, from, length, durationMs: scene.ms ?? length, stretch: (scene.ms ?? length) / length };
 }
 
+/** Where the window of a recorded clip stands on its last picture, for the flight that starts from it. */
+function lastWindow({ timeline }) {
+  const { camera } = frameAt(timeline, timeline.frames - 1);
+  const { window: area, radius, size } = timeline.layout;
+  return { x: (area.x - camera.x) * camera.scale + size.width / 2, y: (area.y - camera.y) * camera.scale + size.height / 2,
+    width: area.width * camera.scale, height: area.height * camera.scale, radius: radius * camera.scale };
+}
+
+/** A flight scene, or with `light` the card of one of its lights. `before` is the planned scene that leads into it. */
+function flightScene(table, scene, before, options) {
+  const flight = readFlight(table.at(scene.flight));
+  const { size, fps } = table;
+  if (scene.light) {
+    // A card right after its flight goes on from where the camera arrived.
+    const after = before?.flight === scene.flight && !before.light ? before.plan : null;
+    return { plan: planCard(flight, scene.light, scene.ms ?? 2500, { fps, after, overlapMs: options.overlapMs }), tracks: [] };
+  }
+  const voices = new Map(flight.parts.map((part) => {
+    const file = findVoice(table.voices, part.id);
+    return [part.id, file && part.narration ? readVoice(file, clipNarration(partDefinition(flight, part), table.base).text, options.wordCache) : null];
+  }));
+  const from = before?.timeline ? before : null;
+  const plan = planFlight(flight, voices, { size, fps, opening: from && lastWindow(from), holdMs: options.overlapMs });
+  const tracks = plan.voice.filter(({ voice }) => voice).map(({ voice, at }) => ({ file: voice.file, words: voice.words, atMs: at, fromMs: 0,
+    durationMs: voice.durationMs, fadeIn: 0.01, fadeOut: 0.03, gainDb: scene.gainDb ?? 0 }));
+  if (flight.wind !== false && scene.wind !== false) {
+    const file = path.join(table.work, 'wind', `${scene.id}-${digest(plan.flights, plan.ms, fs.readFileSync(path.join(LIB, 'film-flight.mjs'), 'utf8'))}.wav`);
+    if (!fs.existsSync(file)) writeWind(plan, file);
+    tracks.push({ file, words: null, atMs: 0, fromMs: 0, durationMs: plan.ms, fadeIn: 0.05, fadeOut: 0.3, gainDb: scene.windDb ?? flight.windDb ?? -10 });
+  }
+  const silent = flight.parts.filter((part) => part.narration && !voices.get(part.id)).map((part) => `part ${part.id} has no voice recording`);
+  return { plan, tracks, opening: from?.id ?? null, warnings: [...silent, ...checkFlight(plan)] };
+}
+
 /** Sound of a scene: { file, atMs, fromMs, durationMs }, with fades in seconds and a change of loudness in decibels. */
-function extraSounds(table, scene) {
+export function extraSounds(table, scene) {
   return (scene.sounds ?? []).map((sound) => {
     const file = table.at(sound.file);
     const fromMs = (sound.from ?? 0) * 1000;
-    return { file, fromMs, atMs: sound.atMs ?? 0, durationMs: Math.min(mediaMs(file), (sound.to ?? Infinity) * 1000) - fromMs,
-      fadeIn: sound.fadeIn ?? 0.02, fadeOut: sound.fadeOut ?? 0.05, gainDb: sound.gainDb ?? 0, words: sound.words === false ? null : readWordsFile(file.replace(/\.[^.]+$/, '.words.json')) };
+    const durationMs = Math.min(mediaMs(file), (sound.to ?? Infinity) * 1000) - fromMs;
+    return { file, fromMs, atMs: sound.atMs ?? 0, durationMs,
+      fadeIn: sound.fadeIn ?? 0.02, fadeOut: sound.fadeOut ?? 0.05, gainDb: sound.gainDb ?? 0, words: sound.text ? wordsInPart(file, sound.text, fromMs, durationMs, path.join(table.work, 'words')) : sound.words === false ? null : readWordsFile(file.replace(/\.[^.]+$/, '.words.json')) };
   });
 }
 
@@ -130,7 +167,12 @@ export async function planVideo(table, options = {}) {
     const wordCache = path.join(table.work, 'words');
     const speak = (voice, atMs) => entry.tracks.push({ file: voice.file, words: voice.words, atMs, fromMs: 0, durationMs: voice.durationMs,
       fadeIn: 0.01, fadeOut: 0.03, gainDb: scene.gainDb ?? 0 });
-    if (scene.kind === 'recording') {
+    if (scene.kind === 'flight') {
+      const made = flightScene(table, scene, scenes.at(-1), { wordCache, overlapMs: (overlap * 1000) / table.fps });
+      entry.tracks.push(...made.tracks);
+      entry.warnings.push(...made.warnings ?? []);
+      Object.assign(entry, { plan: made.plan, opening: made.opening, frames: grid(made.plan.ms) });
+    } else if (scene.kind === 'recording') {
       const definition = sceneDefinition(table, scene);
       const { take, recorded } = await takeFor(definition, path.join(table.takes, scene.id), { record: options.record?.includes(scene.id) });
       const { text } = clipNarration(definition, path.dirname(table.at(scene.recording)));
@@ -165,14 +207,15 @@ export async function planVideo(table, options = {}) {
 }
 
 /** Draw or fetch the picture of one scene. Returns its file, which has key frames where its transitions begin and end. */
-async function drawScene(table, scene, open) {
+async function drawScene(table, scene, open, before) {
   const cuts = [scene.overlap, scene.frames - scene.out].filter((cut) => cut > 0 && cut < scene.frames);
   const film = scene.kind === 'recording' ? scene.definition.film : merged(table.film ?? {}, scene.film);
-  const code = scene.kind === 'video' ? null : DRAWING.map((name) => fs.readFileSync(path.join(LIB, name), 'utf8'));
+  const code = scene.kind === 'video' ? null : [...DRAWING, ...(scene.kind === 'flight' ? FLYING : [])].map((name) => fs.readFileSync(path.join(LIB, name), 'utf8'));
   const content = scene.kind === 'recording'
     ? [scene.take.fingerprint, fs.readFileSync(path.join(scene.take.directory, 'take.json')), film.backdrop, film.bar, scene.timeline.layout, scene.timeline.light,
       scene.timeline.pointer.style, Array.from({ length: scene.frames }, (_, index) => frameAt(scene.timeline, index))]
-    : scene.kind === 'card' ? [scene.card, film.backdrop, scene.frames, scene.card.logo ? fs.readFileSync(table.at(scene.card.logo)) : null]
+    : scene.kind === 'flight' ? [{ ...scene.plan, voice: null }, scene.frames, scene.opening ? before.file : null]
+      : scene.kind === 'card' ? [scene.card, film.backdrop, scene.frames, scene.card.logo ? fs.readFileSync(table.at(scene.card.logo)) : null]
       : [scene.part, fs.statSync(scene.part.file).mtimeMs, fs.statSync(scene.part.file).size, scene.smooth, scene.frames];
   const key = digest(code, table.size, table.fps, cuts, ...content);
   const file = path.join(table.work, 'scenes', `${scene.id}-${key}.mkv`);
@@ -181,7 +224,13 @@ async function drawScene(table, scene, open) {
   const { base } = path.parse(file);
   const partial = path.join(path.dirname(file), `partial-${base}`);
   if (scene.kind === 'recording') await (await open()).clip(scene.take, scene.timeline, film, partial, { cuts });
-  else if (scene.kind === 'card') {
+  else if (scene.kind === 'flight') {
+    // The window it starts from is the last picture of the clip before it.
+    const picture = scene.opening ? path.join(path.dirname(file), `${scene.id}-opening.png`) : null;
+    if (picture) await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-sseof', '-0.5', '-i', before.file, '-update', '1', '-vf', 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24', picture]);
+    await (await open()).flight({ ...scene.plan, voice: null }, scene.frames, picture, partial, { cuts });
+    if (picture) fs.rmSync(picture, { force: true });
+  } else if (scene.kind === 'card') {
     const card = scene.card.logo ? { ...scene.card, logo: table.at(scene.card.logo) } : scene.card;
     await (await open()).card(card, film, { durationMs: (scene.frames * 1000) / table.fps, fps: table.fps, folder: path.dirname(file), name: scene.id }, partial, { cuts });
   } else {
@@ -254,24 +303,30 @@ async function mixSound(table, plan, output) {
   return output;
 }
 
-/** Captions, word times, and chapters beside the video, from the words of every voice. */
-function writeText(table, plan) {
+/** The words and the captions of a planned video, from the words of every voice, in seconds of the video. */
+export function captionCues(table, plan) {
   const at = (scene) => scene.start / plan.fps;
   const spoken = plan.scenes.flatMap((scene) => scene.tracks.filter((track) => track.words).map((track) => track.words.map((word) => {
     const from = at(scene) + (track.atMs - track.fromMs) / 1000;
     return { text: word.text, start: Number((from + word.start).toFixed(3)), end: Number((from + word.end).toFixed(3)) };
   }).filter((word) => word.start >= at(scene) + track.atMs / 1000 - 0.05 && word.end <= at(scene) + (track.atMs + track.durationMs) / 1000 + 0.05)))
     .filter((words) => words.length).sort((a, b) => a[0].start - b[0].start);
-  const words = spoken.flat();
+  const { style, ...limits } = table.captions || {};
+  const cues = spoken.flatMap((voice) => (style === 'sentences' ? sentenceCaptions : groupCaptions)(voice, limits));
+  // Words of neighbours can meet inside a transition; a cue never starts before the one before it ends.
+  cues.forEach((cue, index) => { if (index) cue.start = Math.max(cue.start, cues[index - 1].end); });
+  return { words: spoken.flat(), cues: cues.filter((cue) => cue.end > cue.start) };
+}
+
+/** Captions, word times, and chapters beside the video. */
+function writeText(table, plan) {
+  const { words, cues } = captionCues(table, plan);
   const captions = table.output.replace(/\.\w+$/, '.srt');
   if (table.captions !== false && words.length) {
-    const cues = spoken.flatMap((voice) => groupCaptions(voice, table.captions ?? {}));
-  // Words of neighbours can meet inside a transition; a cue never starts before the one before it ends.
-    cues.forEach((cue, index) => { if (index) cue.start = Math.max(cue.start, cues[index - 1].end); });
-    fs.writeFileSync(captions, formatSrt(cues.filter((cue) => cue.end > cue.start)));
+    fs.writeFileSync(captions, formatSrt(cues));
     writeWords(captions, words);
   }
-  const chapters = plan.scenes.filter((scene) => scene.chapter).map((scene) => ({ start: Number(at(scene).toFixed(3)), title: scene.chapter }));
+  const chapters = plan.scenes.filter((scene) => scene.chapter).map((scene) => ({ start: Number((scene.start / plan.fps).toFixed(3)), title: scene.chapter }));
   writeChapters(captions, chapters);
   return { captions: words.length ? captions : null, words: words.length, chapters: chapters.length };
 }
@@ -293,7 +348,9 @@ export async function buildVideo(table, options = {}) {
   try {
     for (const [index, scene] of chosen.entries()) {
       const started = Date.now();
-      Object.assign(scene, await drawScene(table, scene, open));
+      const before = plan.scenes[plan.scenes.indexOf(scene) - 1];
+      if (scene.opening && !before.file) Object.assign(before, await drawScene(table, before, open));
+      Object.assign(scene, await drawScene(table, scene, open, before));
       if (scene.kind === 'recording' && scene.drawn && options.check !== false) {
         const result = await checkClip(scene.file, scene.timeline);
         scene.checked = result.numbers;

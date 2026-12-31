@@ -152,7 +152,10 @@ function slowStretches(timeline) {
   return found.length <= 3 ? found : [found[0], found[found.length >> 1], found.at(-1)];
 }
 
-/** How far the picture strays from the planned camera while it moves slowly, in finished pixels. */
+/**
+ * How unevenly the picture follows the planned camera while it moves slowly, in finished pixels. In a zoom the detail of
+ * a patch moves a little more or less than its middle; that offset stays the same from frame to frame and does not count.
+ */
 export async function measureTremble(file, timeline) {
   const { size } = timeline.layout;
   const seen = timeline.layout.inside ?? { x: 0, y: 0, ...size };
@@ -172,10 +175,11 @@ export async function measureTremble(file, timeline) {
           const half = (axis === 'x' ? size.width : size.height) / 2;
           return (a[axis] + (point[axis] - half) / a.scale - b[axis]) * b.scale + half - point[axis];
         });
-        strays.push(Math.hypot(shift.x - planned[0], shift.y - planned[1]));
+        strays.push([shift.x - planned[0], shift.y - planned[1]]);
       }
       if (strays.length < 5) continue;
-      const stray = Math.sqrt(strays.reduce((sum, value) => sum + value * value, 0) / strays.length);
+      const usual = [0, 1].map((axis) => strays.reduce((sum, stray) => sum + stray[axis], 0) / strays.length);
+      const stray = Math.sqrt(strays.reduce((sum, [x, y]) => sum + (x - usual[0]) ** 2 + (y - usual[1]) ** 2, 0) / strays.length);
       worst = Math.max(worst ?? 0, stray);
     }
   }

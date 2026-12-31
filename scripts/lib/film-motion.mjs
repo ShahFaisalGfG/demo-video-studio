@@ -4,7 +4,10 @@
 // can check a movement without a browser. Every movement uses the same curve, a quintic ease whose speed and
 // acceleration are zero at both ends, so nothing starts or stops hard. Distances are page (CSS) pixels.
 
+import { clamp, ease } from './film-ease.mjs';
 import { seededRandom } from './human-cursor.mjs';
+
+export { clamp, ease };
 
 export const FILM_FPS = 60;
 /** The pointer never moves further than this from one frame to the next, in page pixels. */
@@ -18,14 +21,6 @@ export const POINTER_DEFAULTS = { size: 28, minMs: 700, maxMs: 1400, restMs: 500
   rippleColor: 'rgba(56, 189, 248, 0.75)', pressScale: 0.86, bend: 0.07, fadeMs: 350 };
 export const CAMERA_DEFAULTS = { scale: 1.3, moveMs: 1150, holdMs: 2000, leadMs: 350, inner: 0.62, push: 0.025, maxScale: 2.2 };
 export const SCROLL_DEFAULTS = { minMs: 800, maxMs: 1500, pixelsPerSecond: 900 };
-
-export const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
-
-/** Quintic ease from 0 to 1 with zero speed and zero acceleration at both ends. */
-export function ease(t) {
-  const x = clamp(t, 0, 1);
-  return x * x * x * (10 + x * (6 * x - 15));
-}
 
 /** How long a pointer move takes: longer for longer ways, and never faster than MAX_POINTER_STEP per frame. */
 export function pointerMs(distance, options = POINTER_DEFAULTS) {

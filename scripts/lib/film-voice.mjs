@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import ffmpegPath from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
 import { alignEnvironment, ensureAlignEnv } from './align-venv.mjs';
 import { formatSrt } from './captions.mjs';
@@ -47,6 +48,39 @@ export function findVoice(folders, id) {
 const wordsBeside = (file) => file.replace(/\.[^.]+$/, '.words.json');
 const fingerprint = (...parts) => crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 20);
 
+/**
+ * Lengthen the pause after every sentence of a recording to `pauseMs`, in the quietest place between its words. Returns
+ * the words with their new times; a pause that is long enough already stays.
+ */
+export function spaceSentences(file, words, pauseMs) {
+  const rate = 24_000;
+  const raw = execFileSync(ffmpegPath, ['-loglevel', 'error', '-i', file, '-ac', '1', '-ar', String(rate), '-f', 's16le', 'pipe:1'], { maxBuffer: 1 << 28 });
+  const sound = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length));
+  const step = rate / 200;
+  const level = (at) => sound.subarray(at, at + step).reduce((sum, value) => sum + Math.abs(value), 0);
+  const pieces = [];
+  let from = 0;
+  let added = 0;
+  const spaced = words.map((word, index) => {
+    const moved = { ...word, start: Number((word.start + added).toFixed(3)), end: Number((word.end + added).toFixed(3)) };
+    const next = words[index + 1];
+    const missing = next && /[.!?]["')\]]*$/.test(word.text) ? pauseMs / 1000 - Math.max(0, next.start - word.end) : 0;
+    if (missing <= 0) return moved;
+    const last = Math.min(sound.length - step, Math.round((next.start + 0.02) * rate));
+    let quiet = Math.max(from, Math.round((word.end - 0.06) * rate));
+    for (let at = quiet; at <= last; at += step) if (level(at) < level(quiet)) quiet = at;
+    pieces.push(sound.subarray(from, quiet), new Int16Array(Math.round(missing * rate)));
+    from = quiet;
+    added += missing;
+    return moved;
+  });
+  if (!added) return words;
+  pieces.push(sound.subarray(from));
+  const joined = Buffer.concat(pieces.map((piece) => Buffer.from(piece.buffer, piece.byteOffset, piece.byteLength)));
+  execFileSync(ffmpegPath, ['-loglevel', 'error', '-y', '-f', 's16le', '-ar', String(rate), '-ac', '1', '-i', 'pipe:0', file], { input: joined });
+  return spaced;
+}
+
 /** Speak a clip's narration into `<folder>/<id>.wav`; a voice that already says these words this way is kept. */
 export async function speakClip(definition, id, folder, baseDir) {
   const config = definition.narrationConfig ?? {};
@@ -57,7 +91,8 @@ export async function speakClip(definition, id, folder, baseDir) {
   if (fs.existsSync(file) && fs.existsSync(beside) && JSON.parse(fs.readFileSync(beside, 'utf8')).made === made) return { file, kept: true };
   fs.mkdirSync(folder, { recursive: true });
   const { engine, words } = await synthesize(spoken, file, config);
-  const timed = alignWords(text, words);
+  const aligned = alignWords(text, words);
+  const timed = aligned && config.sentencePauseMs ? spaceSentences(file, aligned, config.sentencePauseMs) : aligned;
   fs.writeFileSync(beside, `${JSON.stringify({ version: 1, made, voice: `${engine}/${voiceLabel(engine, config)}`, words: timed ?? undefined }, null, 1)}\n`);
   return { file, kept: false };
 }
@@ -75,6 +110,21 @@ function alignVoice(file, text, durationMs, cacheDir) {
       file, output, '--source-srt', source], { stdio: 'inherit', env: alignEnvironment() });
   }
   return readWordsFile(words);
+}
+
+/** Word times of the part of a sound or video from `fromMs` on that says `text`, counted from the start of the file. */
+export function wordsInPart(file, text, fromMs, durationMs, cacheDir) {
+  return readVoice(partOf(file, fromMs, durationMs, cacheDir), text, cacheDir).words.map((word) => ({ ...word, start: word.start + fromMs / 1000, end: word.end + fromMs / 1000 }));
+}
+
+/** One part of a recording as a file of its own, cut once. */
+export function partOf(file, fromMs, durationMs, cacheDir) {
+  const part = path.join(cacheDir, `${fingerprint(path.resolve(file), fs.statSync(file).mtimeMs, fromMs, durationMs)}.part.wav`);
+  if (!fs.existsSync(part)) {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    execFileSync(ffmpegPath, ['-loglevel', 'error', '-y', '-ss', String(fromMs / 1000), '-t', String(durationMs / 1000), '-i', file, '-vn', '-ac', '1', '-ar', '24000', part]);
+  }
+  return part;
 }
 
 /** Length and word times of a recording that says `text`. */

@@ -80,7 +80,7 @@ Bootstrap checks once a day for a newer signed release of this skill. When it pr
 
 Start from [template.recording.json](template.recording.json), or [template.short.recording.json](template.short.recording.json) for a vertical short and [template.course.recording.json](template.course.recording.json) for a course lesson. Set `preset` (`product-demo`, `youtube-tutorial`, `short-vertical`, `square-social`, `course-lesson`, or `app-preview`) to fill the viewport, output size, and stage for that kind of video; fields the definition sets win. The owned recorder adapter is the default and does not modify testreel package files.
 
-The browser templates use film mode (`"motion": "film"`): the page is filmed once as sharp pictures, without a pointer and without a zoom, and a renderer then draws the window, the pointer, and the camera at 60 frames a second, timed by the words of the narration. Use it for new website videos. A changed movement, cue, or voice needs no new recording. Give a step a `cue` with a phrase of its narration, use `camera`, `spotlight`, and `point` instead of `zoom` steps, and keep at most two camera moves in a clip. Read [references/film.md](references/film.md) for every setting.
+The browser templates use film mode (`"motion": "film"`): the page is filmed once as sharp pictures, without a pointer and without a zoom, and a renderer then draws the window, the pointer, and the camera at 60 frames a second, timed by the words of the narration. Use it for new website videos. A changed movement, cue, or voice needs no new recording. Give every step that shows something the narration names an `arrive` with that word, so the picture is there when the word is spoken; check it with `film.mjs plan --steps`. Use `camera`, `spotlight`, and `point` instead of `zoom` steps, and keep at most two camera moves in a clip. Read [references/film.md](references/film.md) for every setting.
 
 Existing definitions without `motion` are recorded as before, as the next two paragraphs describe.
 
@@ -198,7 +198,7 @@ Fix every reported difference in the pronunciation dictionary or `spokenNarratio
 
 ## Merge, captions, and timing
 
-For film mode, build a video of several clips, cards, and finished videos from one table with `film.mjs build`; it writes the captions and chapters too, and takes a folder of new voice files at any time. See [references/film.md](references/film.md#a-whole-video-from-one-table).
+For film mode, build a video of several clips, cards, and finished videos from one table with `film.mjs build`; it writes the captions and chapters too, and takes a folder of new voice files at any time. A `flight` scene in the table is an animated overview of the whole product, and its lights also serve as chapter cards. See [references/film.md](references/film.md#a-whole-video-from-one-table).
 
 Merge compatible internal parts without re-encoding:
 

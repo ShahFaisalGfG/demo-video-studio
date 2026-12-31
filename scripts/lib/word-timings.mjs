@@ -134,6 +134,68 @@ export function groupCaptions(words, { maxWords = 8, maxLineChars = 39, minWords
   }));
 }
 
+const ENDS = /[.?!]["')\]]*$/;
+/** Words a new caption may well begin with: a clause starts there. */
+const OPENERS = new Set(['and', 'or', 'but', 'so', 'with', 'when', 'where', 'while', 'who', 'which', 'that', 'because', 'if', 'then', 'to', 'for', 'from', 'in', 'on', 'at', 'of', 'before', 'after', 'until', 'than', 'as', 'by']);
+const cueText = (words) => words.map((word) => word.text).join(' ');
+
+/** Split one long sentence into parts of about the same length, each with `least` words or more, at commas and clauses. */
+function splitSentence(words, maxChars, least) {
+  const parts = Math.ceil(cueText(words).length / maxChars);
+  for (let count = parts; count > 1 && count <= parts + 2; count += 1) {
+    const even = cueText(words).length / count;
+    const best = Array.from({ length: count + 1 }, () => new Array(words.length + 1).fill(null));
+    best[0][0] = { cost: 0, from: 0 };
+    for (let part = 1; part <= count; part += 1) {
+      for (let end = least; end <= words.length; end += 1) {
+        for (let from = 0; from <= end - least; from += 1) {
+          const before = best[part - 1][from];
+          const { length } = cueText(words.slice(from, end));
+          if (!before || length > maxChars) continue;
+          const seam = end === words.length || /[,;:]["')\]]*$/.test(words[end - 1].text) ? 0
+            : OPENERS.has(words[end].text.toLowerCase()) && !OPENERS.has(words[end - 1].text.toLowerCase()) ? 60 : 260;
+          const cost = before.cost + ((length - even) / 4) ** 2 + seam;
+          if (!best[part][end] || cost < best[part][end].cost) best[part][end] = { cost, from };
+        }
+      }
+    }
+    if (!best[count][words.length]) continue;
+    const cuts = [words.length];
+    for (let part = count; part > 0; part -= 1) cuts.unshift(best[part][cuts[0]].from);
+    return cuts.slice(1).map((end, index) => words.slice(cuts[index], end));
+  }
+  return [words];
+}
+
+/**
+ * Captions by sentence: a caption holds whole sentences, or one part of a long sentence with at least `minWords` words.
+ * No caption mixes the end of a sentence with the start of the next, and a sentence of one or two words joins its neighbour.
+ */
+export function sentenceCaptions(words, { maxLineChars = 39, minWords = 3, maxPause = 1.6 } = {}) {
+  const maxChars = maxLineChars * 2 - 4;
+  const sentences = [];
+  for (const word of words) {
+    if (!sentences.length || ENDS.test(sentences.at(-1).at(-1).text)) sentences.push([]);
+    sentences.at(-1).push(word);
+  }
+  const groups = sentences.map((sentence) => [sentence]);
+  const fits = (first, second) => first && second && second[0][0].start - first.at(-1).at(-1).end <= maxPause
+    && cueText([...first, ...second].flat()).length <= maxChars;
+  // A list of short sentences, such as "Their name. Your brand.", is read as one.
+  for (let index = 1; index < groups.length; index += 1) {
+    const brief = (group) => group.every((sentence) => sentence.length <= minWords);
+    if (brief(groups[index - 1]) && brief(groups[index]) && fits(groups[index - 1], groups[index])) { groups.splice(index - 1, 2, [...groups[index - 1], ...groups[index]]); index -= 1; }
+  }
+  for (let index = 0; index < groups.length; index += 1) {
+    if (groups[index].flat().length >= minWords) continue;
+    const [before, after] = [groups[index - 1], groups[index + 1]];
+    // The end of a thought belongs to what was said before it; the first words belong to what follows.
+    if (fits(before, groups[index])) { groups.splice(index - 1, 2, [...before, ...groups[index]]); index -= 1; } else if (fits(groups[index], after)) groups.splice(index, 2, [...groups[index], ...after]);
+  }
+  return groups.flatMap((group) => (group.length > 1 ? [group.flat()] : splitSentence(group[0], maxChars, minWords)))
+    .map((cue) => ({ start: cue[0].start, end: Math.max(cue.at(-1).end, cue[0].start + 0.05), text: wrapPhrase(cue.map((word) => word.text), maxLineChars), words: cue }));
+}
+
 /** The word-timing sidecar path for a caption file: demo/output/name.srt becomes demo/output/name.words.json. */
 export function wordsPathFor(captionPath) {
   return captionPath.replace(/\.(srt|vtt|ass)$/i, '') + '.words.json';

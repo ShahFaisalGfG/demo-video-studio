@@ -1,7 +1,8 @@
 // Film schedule: turns a take, its definition, and a voice into a timeline, and a timeline into the state of any frame.
 //
 // The voice leads. A step starts at its cue, a phrase of its narration, and everything it does follows from there: the
-// scroll, the pointer's way, the rest before the click, the click, and the new page. A step that is still busy moves the
+// scroll, the pointer's way, the rest before the click, the click, and the new page. A step with `arrive` is planned from
+// the other end: it sets off early enough to be there when that phrase is spoken. A step that is still busy moves the
 // next one back, and the clip holds its last picture for as long as the voice needs. Nothing here touches a browser or a
 // file, so a changed cue, pointer, or camera setting only needs a new render of the same take.
 
@@ -9,7 +10,7 @@ import { CAMERA_DEFAULTS, FILM_FPS, POINTER_DEFAULTS, cameraBetween, clamp, ease
 import { seededRandom } from './human-cursor.mjs';
 import { stageParts } from './sharp-capture.mjs';
 
-const TIMING = { leadMs: 400, tailMs: 3000, gapMs: 250, holdMs: 500, mixMs: 180, pageMixMs: 250, spotlightMs: 500, lateMs: 400 };
+const TIMING = { firstMs: 350, leadMs: 400, tailMs: 3000, gapMs: 250, holdMs: 500, restMs: 100, mixMs: 180, pageMixMs: 250, spotlightMs: 500, lateMs: 400, offMs: 250 };
 const PRESS_MS = 240;
 const PRESSES = ['click', 'clickResponse', 'type', 'fill', 'clear', 'select', 'check', 'uncheck', 'upload'];
 
@@ -57,7 +58,7 @@ function stepAt(definition, place) {
 }
 
 /** Start time of a phrase within timed words, searching from `first`; null when the phrase is not there. */
-function phraseTime(phrase, words, first = 0, last = words.length) {
+export function phraseTime(phrase, words, first = 0, last = words.length) {
   const wanted = tokens(normalize(phrase));
   if (!wanted.length) return null;
   const heard = [];
@@ -157,6 +158,7 @@ class Timeline {
     this.spotlights = [];
     this.scrolls = [];
     this.warnings = [];
+    this.sync = [];
     this.pointer = options.pointerFrom ?? film.pointer?.from ?? { x: take.viewport.width * 0.62, y: take.viewport.height * 0.74 };
     this.origin = this.pointer;
     this.view = this.viewOn(this.middle(), 1);
@@ -276,7 +278,7 @@ function planStep(line, step, entry, start, take, timing) {
   if (entry.focused !== undefined) done = line.show(entry.focused, done, 80);
   if (entry.typed) {
     const times = entry.rhythm ? typingTimes(entry.rhythm, line.random, step.typing) : [0];
-    const first = done + 350;
+    const first = done + (entry.rhythm ? 350 : 150);
     line.fades.push({ at: first, show: false });
     entry.typed.forEach((plate, index) => { done = line.show(plate, first + times[index]); });
     done += 250;
@@ -289,17 +291,33 @@ function planStep(line, step, entry, start, take, timing) {
 
 /**
  * Plan a clip. Returns its timeline: plates, pointer moves, camera moves, clicks, spotlights, the place of the voice, the
- * length in frames, and warnings about a step that comes later than its cue.
+ * length in frames, when every step sets off and lands (`sync`), and warnings about a step that misses its phrase.
  */
 export function scheduleTake(take, definition, options = {}) {
+  // How long a step takes shows once it is planned, so the plan is repeated with the times of the one before.
+  let spans = [];
+  let timeline = planClip(take, definition, options, spans);
+  for (let round = 0; round < 3 && timeline.sync.some((entry) => entry.phrase); round += 1) {
+    spans = timeline.sync.map((entry) => entry.span);
+    timeline = planClip(take, definition, options, spans);
+  }
+  return timeline;
+}
+
+/** One round of the plan. `spans` holds how long each step took in the round before. */
+function planClip(take, definition, options, spans) {
   const film = definition.film ?? {};
   const timing = { ...TIMING, ...(film.timing ?? {}), ...(options.leadMs === undefined ? {} : { leadMs: options.leadMs }) };
   const line = new Timeline(take, definition, options);
   const voice = new Voice(options.voice, definition, timing);
   const points = film.pointer !== false && take.steps.some((entry) => entry.point);
-  let busy = timing.leadMs;
+  // The first movement may begin before the voice, so that it is there with its first words.
+  let busy = Math.min(timing.leadMs, timing.firstMs);
+  // When a step with `arrive` may set off: the rest after a step gives way to a phrase, a `hold` in the definition does not.
+  let free = busy;
   let spoken = -1;
   let voiceAt = 0;
+  let said = -1;
   let open = null;
   let backAt = null;
 
@@ -318,19 +336,27 @@ export function scheduleTake(take, definition, options = {}) {
   for (const entry of take.steps) {
     const step = stepAt(definition, entry.place);
     const index = entry.place[0];
+    const span = spans[line.sync.length] ?? 0;
     if (index !== spoken) {
       spoken = index;
-      voiceAt = voice.start(index, busy) ?? busy;
+      // A line spoken by itself waits when its movement needs more time than there is before the phrase.
+      const early = step.arrive && voice.parts ? Math.max(0, span - (voice.phrase(index, step.arrive, 0) ?? 0)) : 0;
+      voiceAt = voice.start(index, busy + early) ?? busy;
+      if (step.narration) said = index;
     }
+    /** When a phrase is spoken: in this step's narration, or in the last one for a step that has none. */
+    const heard = (phrase, name) => {
+      const at = voice.phrase(step.narration ? index : said, phrase, voiceAt);
+      if (at === null && options.voice) throw new Error(`Step ${index + 1}: the ${name} ${JSON.stringify(phrase)} is not in its narration.`);
+      return at;
+    };
+    if (step.cue !== undefined && step.arrive) throw new Error(`Step ${index + 1}: use "cue" for when it sets off or "arrive" for when it is there, not both.`);
+    const phraseAt = step.arrive ? heard(step.arrive, 'phrase') : null;
     let cue = voiceAt;
-    if (typeof step.cue === 'number') cue = voiceAt + step.cue;
-    else if (step.cue) {
-      cue = voice.phrase(index, step.cue, voiceAt);
-      if (cue === null) {
-        if (options.voice) throw new Error(`Step ${index + 1}: the cue ${JSON.stringify(step.cue)} is not in its narration.`);
-        cue = voiceAt;
-      }
-    }
+    if (phraseAt !== null) cue = phraseAt - span;
+    else if (typeof step.cue === 'number') cue = voiceAt + step.cue;
+    else if (step.cue) cue = heard(step.cue, 'cue') ?? voiceAt;
+    if (phraseAt !== null) busy = free;
     const start = Math.max(cue, busy);
     if (options.voice && step.cue !== undefined && start - cue > timing.lateMs) {
       line.warnings.push(`step ${index + 1} starts ${((start - cue) / 1000).toFixed(1)} s after its cue`);
@@ -342,10 +368,14 @@ export function scheduleTake(take, definition, options = {}) {
     }
     if (step.action === 'hideCursor' || step.action === 'showCursor') {
       line.fades.push({ at: start, show: step.action === 'showCursor' });
+      line.sync.push({ step: index + 1, action: step.action, span: 0, from: start, lands: start });
       continue;
     }
     const spotlight = step.action === 'spotlight' ? step : step.spotlight;
     if (spotlight || entry.point) closeSpotlight(start);
+    // A camera that still holds its view waits; that is no part of how long the step takes.
+    const waits = !entry.point && (step.camera || ['camera', 'zoom'].includes(step.action)) ? Math.max(0, line.cameraFree - Math.max(start, busy)) : 0;
+    const from = Math.max(start, busy) + waits;
     let done = step.action === 'spotlight' && !step.camera ? start : planStep(line, step, entry, Math.max(start, busy), take, timing);
     if (spotlight && !spotlight.off) {
       open = { at: line.onGrid(done), box: entry.spotlightBox ?? entry.box, padding: spotlight.padding ?? 10,
@@ -356,7 +386,16 @@ export function scheduleTake(take, definition, options = {}) {
       else if (spotlight.until) closeSpotlight(voice.phrase(index, spotlight.until, voiceAt) ?? done);
       else if (step.narration) closeSpotlight(voice.stop(index));
     }
+    if (step.readySelector && entry.action === 'click' && entry.after === entry.hover) {
+      line.warnings.push(`step ${index + 1} changed nothing on the page: its readySelector was already there before the click`);
+    }
+    line.sync.push({ step: index + 1, action: step.action, phrase: step.arrive, at: phraseAt ?? undefined, span: done - from, from, lands: done });
+    if (phraseAt !== null && Math.abs(done - phraseAt) > timing.offMs) {
+      const off = ((done - phraseAt) / 1000).toFixed(1);
+      line.warnings.push(`step ${index + 1} is there ${off.replace('-', '')} s ${done > phraseAt ? 'after' : 'before'} ${JSON.stringify(step.arrive)}`);
+    }
     busy = done + (step.hold ?? (step.action === 'wait' ? 0 : timing.holdMs));
+    free = Math.min(busy, done + (step.hold ?? timing.restMs));
     if (step.zoom > 1 && step.zoomOut !== false) backAt = Math.max(line.cameraFree, done + 800);
   }
   if (backAt !== null) busy = Math.max(busy, line.look(line.viewFor('page'), backAt));
@@ -367,7 +406,7 @@ export function scheduleTake(take, definition, options = {}) {
   const push = film.push ?? (line.views.length ? 0 : line.camera.push);
   return { fps: line.fps, frames, durationMs: (frames * 1000) / line.fps, contentMs: Math.max(busy, voice.end), layout: line.layout,
     plates: line.plates, moves: line.moves, views: line.views, opening: line.opening, clicks: line.clicks, fades: line.fades,
-    spotlights: line.spotlights, scrolls: line.scrolls, voice: voice.placed, warnings: line.warnings, push,
+    spotlights: line.spotlights, scrolls: line.scrolls, sync: line.sync, voice: voice.placed, warnings: line.warnings, push,
     pointer: { shown: points, origin: line.origin, end: line.pointer, style: line.pointerStyle }, spotlightMs: timing.spotlightMs,
     light: film.enter?.light ? { color: film.enter.light, ms: film.enter.lightMs ?? film.enter.ms ?? 1800 } : null };
 }

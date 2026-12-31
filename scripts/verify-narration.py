@@ -14,6 +14,7 @@ NUMBERS = dict(enumerate(["zero", "one", "two", "three", "four", "five", "six", 
                           "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
                           "nineteen", "twenty"]))
 LOW_CONFIDENCE = 0.5
+LONGEST_WORD = 1.0  # seconds; the recognizer counts a silence before a word as part of it
 
 
 def tokens(text: str, language: str = "en") -> list[str]:
@@ -100,9 +101,11 @@ def check_clips(model: WhisperModel, clips: list[dict], language: str, pairs: se
 
 
 def check_soundtrack(model: WhisperModel, video: str, cues: list[dict], spoken: list[str], language: str, pairs: set,
-                     max_offset: float) -> dict:
-    """Compare the finished soundtrack with the script in order, and each cue's start with where it was heard."""
-    heard = transcribe(model, video, language, vad=True)
+                     max_offset: float, window: list[float] | None = None) -> dict:
+    """Compare the finished soundtrack with the script in order, and each cue's start with where it was heard. With a
+    window, only the words heard between its two times count."""
+    heard = [word for word in transcribe(model, video, language, vad=True)
+             if window is None or window[0] <= word.start <= window[1]]
     expected, starts = [], []
     for cue in cues:
         starts.append((cue, len(expected)))
@@ -111,7 +114,7 @@ def check_soundtrack(model: WhisperModel, video: str, cues: list[dict], spoken: 
     for word in heard:
         parts = tokens(word.word, language)
         heard_tokens += parts
-        heard_times += [word.start] * len(parts)
+        heard_times += [max(word.start, word.end - LONGEST_WORD)] * len(parts)
     found = differences(expected, [word for line in spoken for word in tokens(line, language)], heard_tokens, pairs)
     mapping = {}
     for a, c, size in difflib.SequenceMatcher(None, expected, heard_tokens, autojunk=False).get_matching_blocks():
@@ -154,7 +157,7 @@ def main() -> None:
     if request.get("video"):
         report["soundtrack"] = check_soundtrack(model, request["video"], request["cues"],
                                                 [clip["spoken"] for clip in request["clips"]], language, pairs,
-                                                request.get("maxOffset", 1.0))
+                                                request.get("maxOffset", 1.0), request.get("window"))
     Path(args.report).write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 

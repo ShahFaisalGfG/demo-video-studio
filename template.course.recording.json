@@ -41,7 +41,7 @@
           "minVisibleRatio": 0.85
         }
       ],
-      "cue": "opening"
+      "arrive": "opening"
     },
     {
       "action": "spotlight",

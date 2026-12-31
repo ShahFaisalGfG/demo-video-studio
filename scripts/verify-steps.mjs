@@ -44,7 +44,8 @@ if (!inputPath) {
 
 function resolveVars(value) {
   if (typeof value !== 'string') return value;
-  return value.replace(/\$\{?([A-Z0-9_]+)\}?/g, (_, v) => process.env[v] ?? '');
+  // ` >>> ` is film mode's step into a frame.
+  return value.replace(/\$\{?([A-Z0-9_]+)\}?/g, (_, v) => process.env[v] ?? '').replace(/\s*>>>\s*/g, ' >> internal:control=enter-frame >> ');
 }
 
 // A shared file and a preset fill the fields the definition leaves out, so every later step sees the same viewport and stage.
@@ -299,6 +300,10 @@ async function runStep(step, idx, label) {
       default:
         issues.push(`[${label}#${idx}] unknown action '${step.action}'`);
     }
+    // Film mode waits for the result of every action before it takes the picture.
+    if (def.motion === 'film' && step.readySelector && step.action !== 'navigate') {
+      await page.locator(resolveVars(step.readySelector)).first().waitFor({ state: 'visible', timeout: step.timeout ?? 20_000 });
+    }
   } catch (err) {
     issues.push(`[${label}#${idx}] FAILED action=${step.action} selector=${sel ?? ''}: ${err.message.split('\n')[0]}${roleSelectorHint(sel)}`);
   }
@@ -348,6 +353,10 @@ if (def.waitForSelector) {
     .catch((e) => issues.push(`initial waitForSelector: ${e.message.split('\n')[0]}`));
 }
 await page.waitForTimeout(1500);
+for (const [index, step] of (def.film?.before ?? []).entries()) {
+  await runStep(step, index, 'before');
+  await page.waitForTimeout(500);
+}
 
 // The primary signal: right BEFORE a tab-switching click (i.e. about to
 // leave a section) and at the very end of the run, is there still unscrolled content?

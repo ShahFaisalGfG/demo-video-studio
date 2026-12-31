@@ -36,21 +36,21 @@
       "selector": "REPLACE_WITH_STEP_ONE_SELECTOR",
       "zoom": 1.6,
       "narration": "First, open REPLACE_WITH_SECTION.",
-      "cue": "open"
+      "arrive": "open"
     },
     {
       "action": "click",
       "selector": "REPLACE_WITH_STEP_TWO_SELECTOR",
       "zoom": 1.6,
       "narration": "Next, choose REPLACE_WITH_OPTION.",
-      "cue": "choose"
+      "arrive": "choose"
     },
     {
       "action": "click",
       "selector": "REPLACE_WITH_STEP_THREE_SELECTOR",
       "zoom": 1.6,
       "narration": "Then select REPLACE_WITH_ACTION.",
-      "cue": "select"
+      "arrive": "select"
     },
     {
       "action": "assert",

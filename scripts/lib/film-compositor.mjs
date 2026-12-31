@@ -6,6 +6,8 @@
 // FFmpeg over a local WebSocket, which carries only what changed since the frame before: the socket is the slowest part
 // of the way, and most of a screen is flat even while the camera moves. All textures keep their first row at the top.
 
+import { openFlight } from './flight-scene.mjs';
+
 const VERTEX = `#version 300 es
 in vec2 corner; uniform vec4 area; uniform vec2 frame; out vec2 place;
 void main() { place = corner * 0.5 + 0.5; vec2 at = (area.xy + place * area.zw) / frame; gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0); }`;
@@ -433,6 +435,29 @@ export async function openCompositor({ size, socketUrl }) {
     [next, last] = [last, next];
   };
 
+  /** Send the frame in `output` on its way, converted to the video's layout; `index` counts the frames of a clip. */
+  const emit = async (index) => {
+    gl.useProgram(programs.convert.handle);
+    bind(0, output, programs.convert.at('source'));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, packed.frame);
+    gl.viewport(0, 0, packed.width, packed.height);
+    gl.uniform4f(programs.convert.at('area'), 0, 0, W, H);
+    gl.uniform2f(programs.convert.at('frame'), W, H);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    const slot = slots[index % slots.length];
+    await collect(slot);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, packed.frame);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.buffer);
+    gl.readPixels(0, 0, packed.width, packed.height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    slot.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+  };
+  /** Wait for the last frames of a clip. */
+  const settle = async (count) => {
+    for (let index = count; index < count + slots.length; index += 1) await collect(slots[index % slots.length]);
+  };
+
   const picture = async (url) => createImageBitmap(await (await fetch(url)).blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
 
   /** Draw one clip: `frames` holds the state of every frame, `plates` the addresses of the page pictures. */
@@ -577,26 +602,29 @@ export async function openCompositor({ size, socketUrl }) {
       }
       if (frame.light > 0.002) layerDraw(null, [0, 0, W, H], frame.light, { fill: colors.light, sun: true });
 
-      gl.useProgram(programs.convert.handle);
-      bind(0, output, programs.convert.at('source'));
-      gl.bindFramebuffer(gl.FRAMEBUFFER, packed.frame);
-      gl.viewport(0, 0, packed.width, packed.height);
-      gl.uniform4f(programs.convert.at('area'), 0, 0, W, H);
-      gl.uniform2f(programs.convert.at('frame'), W, H);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      const slot = slots[index % slots.length];
-      await collect(slot);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, packed.frame);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.buffer);
-      gl.readPixels(0, 0, packed.width, packed.height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      slot.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
+      await emit(index);
     }
-    for (let index = frames.length; index < frames.length + slots.length; index += 1) await collect(slots[index % slots.length]);
+    await settle(frames.length);
     for (const item of [...loaded.values(), ...Object.values(pointers), ...pictures, barTexture, net]) if (item) release(item);
     if (gl.getError()) throw new Error('The GPU reported a drawing error.');
     return frames.length;
   };
-  return { renderer, render };
+
+  /** Draw one flight scene: `plan` from film-flight.mjs, `opening` the address of the window picture it starts from. */
+  const flight = async ({ plan, opening = null, frames }) => {
+    const sheet = opening ? texture(await picture(opening), { smooth: true, premultiply: true }) : null;
+    const scene = openFlight(gl, { size, plan, window: sheet, release });
+    last.fill(0);
+    for (let index = 0; index < frames; index += 1) {
+      scene.draw((index * 1000) / plan.fps, output);
+      gl.bindVertexArray(null);
+      await emit(index);
+    }
+    await settle(frames);
+    scene.close();
+    if (sheet) release(sheet);
+    if (gl.getError()) throw new Error('The GPU reported a drawing error.');
+    return frames;
+  };
+  return { renderer, render, flight };
 }
