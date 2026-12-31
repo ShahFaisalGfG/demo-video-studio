@@ -10,7 +10,7 @@ Use this reference for YouTube tutorials, Shorts, TikTok and Reels clips, social
 | `youtube-tutorial` | 2560x1440 | 1600x900 | `clean`, chapters | -14 LUFS, stereo | Long-form how-to videos |
 | `short-vertical` | 1080x1920 | 1080x960 | `creator` | -14 LUFS, stereo, 180 s limit | YouTube Shorts, TikTok, Instagram Reels |
 | `square-social` | 1080x1080 | 1200x900 | `creator`, 4 words | -14 LUFS, stereo, 140 s limit | LinkedIn and X feed posts |
-| `course-lesson` | 1920x1080 | 1600x900 | `clean` sidecar only, chapters | -16 LUFS, stereo | Udemy, Teachable, and training lessons |
+| `course-lesson` | 2560x1440 | 1600x900 | `clean` sidecar only, chapters | -16 LUFS, stereo | Udemy, Teachable, and training lessons |
 | `app-preview` | 886x1920 | 443x960 | `minimal` | -14 LUFS, 256 kbps, 15 to 30 s | App Store style previews of web apps |
 
 A smaller CSS page renders the same interface larger on screen, which is how screen tutorials keep text readable on phones; pick the page size the product's layout supports. Start from [template.short.recording.json](../template.short.recording.json) or [template.course.recording.json](../template.course.recording.json).

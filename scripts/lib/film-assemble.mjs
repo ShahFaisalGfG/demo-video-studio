@@ -17,7 +17,7 @@ import { formatSrt } from './captions.mjs';
 import { captureTake, isFilm, readTake, takeFingerprint } from './film-capture.mjs';
 import { checkClip, checkTimeline } from './film-check.mjs';
 import { FILM_FPS } from './film-motion.mjs';
-import { checkFlight, partDefinition, planCard, planFlight, readFlight, writeWind } from './film-flight.mjs';
+import { MEET_TAIL_MS, checkFlight, partDefinition, planCard, planFlight, readFlight, writeWind } from './film-flight.mjs';
 import { COLOR_ARGS, cutTimes, openFilmRenderer } from './film-render.mjs';
 import { frameAt, scheduleTake } from './film-schedule.mjs';
 import { clipNarration, findVoice, mediaMs, readVoice, wordsInPart } from './film-voice.mjs';
@@ -132,8 +132,9 @@ function flightScene(table, scene, before, options) {
     durationMs: voice.durationMs, fadeIn: 0.01, fadeOut: 0.03, gainDb: scene.gainDb ?? 0 }));
   if (flight.wind !== false && scene.wind !== false) {
     const file = path.join(table.work, 'wind', `${scene.id}-${digest(plan.flights, plan.ms, fs.readFileSync(path.join(LIB, 'film-flight.mjs'), 'utf8'))}.wav`);
-    if (!fs.existsSync(file)) writeWind(plan, file);
-    tracks.push({ file, words: null, atMs: 0, fromMs: 0, durationMs: plan.ms, fadeIn: 0.05, fadeOut: 0.3, gainDb: scene.windDb ?? flight.windDb ?? -10 });
+    const ms = plan.ms + (plan.meet ? MEET_TAIL_MS : 0);
+    if (!fs.existsSync(file)) writeWind({ ...plan, ms }, file);
+    tracks.push({ file, words: null, atMs: 0, fromMs: 0, durationMs: ms, fadeIn: 0.05, fadeOut: 0.3, gainDb: scene.windDb ?? flight.windDb ?? -10 });
   }
   const silent = flight.parts.filter((part) => part.narration && !voices.get(part.id)).map((part) => `part ${part.id} has no voice recording`);
   return { plan, tracks, opening: from?.id ?? null, warnings: [...silent, ...checkFlight(plan)] };

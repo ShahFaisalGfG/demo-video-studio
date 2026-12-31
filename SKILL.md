@@ -109,7 +109,7 @@ Use `authRefresh` with environment-provided credentials for expiring sessions. N
 
 Build a clear tutorial around the viewer's intended outcome:
 
-- Pick the preset for the platform. Product demos and tutorials render at 2560x1440 from a 1920x1080 or 1600x900 page; shorts render at 1080x1920 with a headline above the window and captions below it.
+- Pick the preset for the platform. Every wide video renders at 2560x1440 unless the user asks for another size: product demos, tutorials, and course lessons, from a 1920x1080 or 1600x900 page; shorts render at 1080x1920 with a headline above the window and captions below it.
 - Place the product inside a dark presentation stage with 32 pixels of padding, a 16-pixel corner radius, visible window chrome, and a descriptive title instead of a raw URL.
 - Use a large pointer cursor with human motion, visible click ripples, controlled scrolls, and short holds so viewers can follow every interaction.
 - Zoom to roughly 1.3x to 1.5x around the control or result being explained, let the view stand for two seconds, then return to 1x before moving to another section.

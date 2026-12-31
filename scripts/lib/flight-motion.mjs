@@ -30,6 +30,17 @@ export function inWorld(place, [x, y, z = 0]) {
   return add(add(add(place.center, right, x), up, y), forward, -z);
 }
 
+/** Whether a line passes through the names under the steps of a picture. */
+export function crossesNames(place, points) {
+  const { right, up } = place.axes;
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return points.some((point) => {
+    const way = add(point, place.center, -1);
+    const [x, y] = [dot(way, right), dot(way, up)];
+    return x > -2.4 && x < 4.8 && y > -2.6 && y < -1.05;
+  });
+}
+
 /** Points along a curve that leaves `a` toward `ta` and reaches `b` from `tb`. */
 function curve(a, ta, tb, b, count) {
   return Array.from({ length: count + 1 }, (_, index) => {
@@ -67,6 +78,7 @@ export function linePieces(plan, places) {
   const piece = (points, from, to, kind) => pieces.push({ points, from, to, kind });
   let end = [0, 0, 0];
   let leave = null;
+  let last = null;
   plan.stops.forEach((stop, index) => {
     const place = places[stop.light];
     const { right, up } = place.axes;
@@ -75,7 +87,14 @@ export function linePieces(plan, places) {
     const under = [0, 1, 2].reduce((sum, axis) => sum + (end[axis] - place.light[axis]) * right[axis], 0) > 0;
     const out = leave ? add(end, leave, reach * (under ? 0.5 : 1)) : mix(end, place.light, 0.2);
     const corner = [7.6, -4.7];
-    const way = under ? [...curve(end, out, inWorld(place, [corner[0] + 5, corner[1] + 1.75]), inWorld(place, corner), 45),
+    const over = inWorld(place, [corner[0] + 5, corner[1] + 1.75]);
+    let first = curve(end, out, over, inWorld(place, corner), 45);
+    if (under && last && crossesNames(last, first)) {
+      // The way back would cross the names of the picture it leaves, so it turns outside of it and goes on below.
+      const turn = inWorld(last, [4.2, -4.4]);
+      first = [...curve(end, add(end, leave, 2.9), inWorld(last, [7.4, -4.4]), turn, 30), ...curve(turn, inWorld(last, [-1, -4.4]), over, inWorld(place, corner), 45).slice(1)];
+    }
+    const way = under ? [...first,
       ...curve(inWorld(place, corner), inWorld(place, [corner[0] - 6, corner[1] - 2.1]), inWorld(place, [LIGHT[0] - 2.3, LIGHT[1] - 5]), place.light, 45).slice(1)]
       : curve(end, out, add(add(place.light, right, -reach), up, 1.5), place.light, 90);
     piece(way,
@@ -92,9 +111,27 @@ export function linePieces(plan, places) {
     });
     end = add(before, right, STATION.radius);
     leave = right;
+    last = place;
     if (index === plan.stops.length - 1) leave = null;
   });
   return pieces;
+}
+
+/**
+ * The lines that run into the light in the middle when a flight closes: from every light, and from two places between
+ * neighbours, each on a curve that swings toward the camera.
+ */
+export function meetingLines(places) {
+  const count = places.length * 3;
+  return Array.from({ length: count }, (_, index) => {
+    const [a, b] = [places[Math.floor(index / 3)].light, places[(Math.floor(index / 3) + 1) % places.length].light];
+    const part = (index % 3) / 3;
+    const from = add(mix(a, b, part), mix(a, b, 0.5), 0.13 * Math.sin(Math.PI * part));
+    const lift = 2.4 + 1.6 * Math.sin(index * 2.6);
+    const side = [-from[1] * 0.1, from[0] * 0.1, 0];
+    return { points: curve(from, add(add(from, from, -0.3), side, 1.6), [from[0] * 0.2 + side[0], from[1] * 0.2 + side[1], lift], [0, 0, 0], 48),
+      wait: ((index * 7) % count) / count };
+  });
 }
 
 /** The camera of a shot, `seconds` after it got there; it never rests. */
@@ -103,6 +140,7 @@ function pose(shot, places, seconds) {
   if (shot.kind === 'wide') {
     return { focus: [0, 0, 0], yaw: -5 + 1.6 * seconds, pitch: -4 + 0.5 * seconds, roll: 0, distance: VIEW.wide * (1.02 - 0.012 * seconds) };
   }
+  if (shot.kind === 'middle') return { focus: [0, 0, 0], yaw: -1.5 + 0.8 * seconds, pitch: 0, roll: 0, distance: 15 * Math.exp(-0.16 * seconds) };
   const place = places[shot.light];
   return { focus: place.center, yaw: place.yaw - 3.2 + 0.85 * seconds, pitch: place.pitch + 1 - 0.3 * seconds, roll: 0, distance: VIEW.distance * (1.05 - 0.011 * seconds) };
 }

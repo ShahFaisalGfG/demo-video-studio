@@ -10,7 +10,9 @@ import { seededRandom } from './human-cursor.mjs';
 import { phraseTime } from './film-schedule.mjs';
 
 const COLORS = { space: '#0c1838', edge: '#02040b', line: '#e9b44c', text: '#fbeccb', name: '#e2b23c', dust: '#9db8ff' };
-const TIMES = { leadMs: 1300, flightMs: 1700, voiceMs: 1150, restMs: 850, readMs: 950, stepMs: 850, pullMs: 2700, tailMs: 700 };
+const TIMES = { leadMs: 1300, flightMs: 1700, voiceMs: 1150, restMs: 850, readMs: 950, stepMs: 850, pullMs: 2700, tailMs: 700, meetMs: 1500 };
+/** How long a flight whose lines met in one light goes on under the scene after it, for its light and its wind. */
+export const MEET_TAIL_MS = 1450;
 const LIGHT = '#ffd88a';
 
 const channels = (color) => {
@@ -50,7 +52,7 @@ const lookOf = (flight, fps) => ({ fps, font: flight.font ?? 'Georgia, serif', w
  */
 export function planFlight(flight, voices, { size, fps, opening = null, holdMs = 0 }) {
   const times = { ...TIMES, ...flight.timing };
-  const plan = { ...lookOf(flight, fps), stops: [], shots: [], voice: [], flights: [], window: null, arrive: null, circle: null, ms: 0 };
+  const plan = { ...lookOf(flight, fps), stops: [], shots: [], voice: [], flights: [], window: null, arrive: null, circle: null, meet: null, ms: 0 };
   const spoken = (part) => {
     const voice = voices.get(part.id);
     const words = voice?.words ?? [];
@@ -86,6 +88,14 @@ export function planFlight(flight, voices, { size, fps, opening = null, holdMs =
       const from = say(free + times.voiceMs - 250);
       const land = free + times.flightMs + 300;
       plan.circle = { joinAt: land - 900, at: Math.max(land - 350, from + (at(part.run, 'phrase') ?? 1400)), ms: 1900 };
+      if (part.meet) {
+        // The lines run together into the light in the middle, which is brightest once the last word is spoken.
+        const meet = Math.max(plan.circle.at + plan.circle.ms * 0.86, from + at(part.meet, 'phrase'), from + length + 100 - times.meetMs);
+        fly({ kind: 'middle' }, meet, times.meetMs);
+        plan.meet = { at: meet, ms: times.meetMs };
+        plan.ms = meet + times.meetMs;
+        continue;
+      }
       const target = flight.lights.findIndex((light) => light.id === (part.to ?? flight.lights[0].id));
       const dive = Math.max(plan.circle.at + plan.circle.ms * 0.86, from + (at(part.dive, 'phrase') ?? length * 0.7));
       fly({ kind: 'light', light: target }, dive, times.flightMs + 250);
@@ -158,7 +168,9 @@ export function writeWind(plan, file, seed = 7) {
   const count = Math.round((plan.ms / 1000) * rate);
   const sound = new Float32Array(count * 2);
   const random = seededRandom(seed);
-  plan.flights.forEach(({ at, ms }, index) => {
+  plan.flights.forEach(({ at, ms: flown }, index) => {
+    // The last flight of a close in one light is heard until the scene after it has opened.
+    const ms = plan.meet?.at === at ? flown + 950 : flown;
     const first = Math.max(0, Math.round(((at - 250) / 1000) * rate));
     const length = Math.round(((ms + 950) / 1000) * rate);
     const side = index % 2 ? -1 : 1;

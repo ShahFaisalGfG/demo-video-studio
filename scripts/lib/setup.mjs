@@ -146,7 +146,7 @@ function runStep(script, args, { cwd, log }) {
 /** The recording definition of the test video, about ten seconds long. Its voice is fixed, whatever the user's defaults are. */
 export function testDefinition(url) {
   return {
-    url, viewport: { width: 1280, height: 720 }, outputSize: { width: 1920, height: 1080 }, outputFormat: 'mp4',
+    url, viewport: { width: 1280, height: 720 }, outputSize: { width: 2560, height: 1440 }, outputFormat: 'mp4',
     cursor: { style: 'pointer', size: 42, motion: 'human' }, chrome: { url: 'Demo Video Studio' },
     background: { color: '#0b1020', borderRadius: 16, padding: 32 },
     narrationConfig: { engine: 'kokoro', kokoroVoice: DEFAULT_KOKORO_VOICE, kokoroPrecision: DEFAULT_KOKORO_PRECISION, speed: 1,

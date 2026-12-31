@@ -14,7 +14,7 @@ import { readChapters, readWords, readWordsFile, retimeWords } from './lib/word-
 const LOUDNESS = { youtube: { I: -14, TP: -1 }, podcast: { I: -16, TP: -1 }, broadcast: { I: -23, TP: -2 } };
 // Narration is mastered near -18 LUFS before delivery; music sits this far under it before ducking.
 const NARRATION_LUFS = -18;
-const FORMATS = { '9:16': [1080, 1920], '1:1': [1080, 1080], '4:5': [1080, 1350], '16:9': [1920, 1080] };
+const FORMATS = { '9:16': [1080, 1920], '1:1': [1080, 1080], '4:5': [1080, 1350], '16:9': [2560, 1440] };
 
 /** Read the source streams without relying on a filename extension. */
 function probeMedia(file) {

@@ -48,7 +48,7 @@ With captions, the outputs are `<prefix>.mp4`, `<prefix>_subtitled.mp4`, `<prefi
 | `music` | none | `file`, `license`, `underVoiceDb` (20), `fadeSeconds` (1.5); the narration ducks the music while it speaks |
 | `intro`, `outro` | none | `title`, `subtitle`, `seconds` (2.5 and 4), `logo`, `background`, `color`, `accent`; cards render at the video size |
 | `chapters` | none | `true` reads `<captions>.chapters.json`, a path reads that file, an array gives `{ start, title }` in source seconds |
-| `format` | keep | `9:16`, `1:1`, `4:5`, or `16:9`: fits the master over a blurred copy of itself |
+| `format` | keep | `9:16`, `1:1`, `4:5`, or `16:9` (2560x1440): fits the master over a blurred copy of itself |
 | `thumbnail` | none | `title`, `subtitle`, `time` (output seconds), `accent`; landscape gets 1280x720, vertical and square their own shape |
 | `minDurationSeconds`, `maxDurationSeconds` | per preset | length limits the report warns about |
 

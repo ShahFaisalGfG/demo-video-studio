@@ -92,7 +92,7 @@ Definitions with `"motion": "film"` take another way through `compile-video.mjs`
 
 Only `url` and `steps` are required by the owned recorder adapter. `narration` is a pipeline field used for audio, timing, and captions.
 
-Root-level options worth knowing (full list at `node_modules/testreel/dist/docs/recording-definitions.md` once installed): `viewport`, `outputSize`, `outputFormat` (`mp4`/`gif`/`webm`), `colorScheme`, `speed`, `cursor` (style/size/color), `chrome` (macOS-style window chrome), `background` (padding/color/gradient), `storageState`/`cookies`/`localStorage`/`setup` (auth flows).
+Root-level options worth knowing (full list at `node_modules/testreel/dist/docs/recording-definitions.md` once installed): `viewport`, `outputSize` (a wide page without one is finished 1440 pixels high), `outputFormat` (`mp4`/`gif`/`webm`), `colorScheme`, `speed`, `cursor` (style/size/color), `chrome` (macOS-style window chrome), `background` (padding/color/gradient), `storageState`/`cookies`/`localStorage`/`setup` (auth flows).
 
 Pipeline options:
 

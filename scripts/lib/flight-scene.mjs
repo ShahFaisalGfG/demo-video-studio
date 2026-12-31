@@ -4,7 +4,7 @@
 // frame, which gives the soft blur of a film camera.
 
 import { ICONS } from './flight-icons.mjs';
-import { LIGHT, STATION, VIEW, add, cameraAt, clamp, ease, eyeOf, inWorld, linePieces, mix, onPicture, placeLights, span } from './flight-motion.mjs';
+import { LIGHT, STATION, VIEW, add, cameraAt, clamp, ease, eyeOf, inWorld, linePieces, meetingLines, mix, onPicture, placeLights, span } from './flight-motion.mjs';
 
 const CAMERA = `
 uniform vec3 eye, axisX, axisY, axisZ; uniform vec2 frame; uniform float zoom, reachFar;
@@ -182,6 +182,7 @@ export function openFlight(gl, { size, plan, window: opening, release }) {
   const zoom = H / 2 / Math.tan((VIEW.fov * Math.PI) / 360);
   const places = placeLights(plan.lights);
   const pieces = linePieces(plan, places);
+  const meeting = plan.meet ? meetingLines(places) : [];
   const net = spaceNet(places, plan.seed ?? 5);
   const colors = Object.fromEntries(Object.entries(plan.colors).map(([name, color]) => [name, linear(color)]));
   const accents = plan.lights.map((light) => linear(light.color));
@@ -342,10 +343,12 @@ export function openFlight(gl, { size, plan, window: opening, release }) {
     if (done >= 1) glow(add(add(middle, u, radius * Math.cos(angle)), v, radius * Math.sin(angle)), 0.16, scaled(color, 1.5 * light), 1);
   };
 
+  const core = [0, 0, 0];
   /** Everything at a time, as lines, glows, and flat pictures. The camera is not in it. */
   const compose = (now, distance) => {
     // From far away the writing would be too small to read, so only the lights are left.
-    const legible = clamp((26 - distance) / 9, 0, 1);
+    const legible = plan.meet && now >= plan.meet.at ? 0 : clamp((26 - distance) / 9, 0, 1);
+    const parted = plan.meet ? share(now, plan.meet.at + 120, plan.meet.ms * 0.5) : 0;
     lines.count = 0;
     glows.count = 0;
     const sheets = [];
@@ -368,7 +371,7 @@ export function openFlight(gl, { size, plan, window: opening, release }) {
       glow([0, 0, 0], 3.4 * beat, scaled(gold, 0.55 * middle));
       glow([0, 0, 0], 1.1 * beat, scaled(ink, 2.6 * middle), 1);
       const flat = { axes: { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1] } };
-      [[1.5, 1.2, 0.3], [2.1, 1.35, 1.9], [2.7, 1.1, 3.4]].forEach(([radius, tilt, spin], index) => ring(flat, [0, 0, 0], radius, tilt, spin + seconds * (0.22 - index * 0.13), seconds, gold, 0.75 * middle, middle));
+      [[1.5, 1.2, 0.3], [2.1, 1.35, 1.9], [2.7, 1.1, 3.4]].forEach(([radius, tilt, spin], index) => ring(flat, [0, 0, 0], radius, tilt, spin + seconds * (0.22 - index * 0.13), seconds, gold, 0.75 * middle * (1 - parted), middle));
     }
 
     plan.lights.forEach((light, index) => {
@@ -431,7 +434,7 @@ export function openFlight(gl, { size, plan, window: opening, release }) {
     for (const { points, from, to, kind } of pieces) {
       const done = now >= to ? 1 : ease((now - from) / (to - from));
       if (done <= 0) continue;
-      strip(points, scaled(gold, kind === 'step' ? 1.15 : 0.95 * (1 - 0.72 * joined * (1 - legible))), kind === 'step' ? 0.026 : 0.03, 0, done);
+      strip(points, scaled(gold, kind === 'step' ? 1.15 : 0.95 * (1 - 0.72 * joined * (1 - legible))), kind === 'step' ? 0.026 : 0.03, parted, done);
       if (done >= 1) continue;
       const place = done * (points.length - 1);
       const head = mix(points[Math.floor(place)], points[Math.min(points.length - 1, Math.floor(place) + 1)], place % 1);
@@ -456,8 +459,8 @@ export function openFlight(gl, { size, plan, window: opening, release }) {
       way.push(way[0]);
       if (joined > 0) {
         for (let index = 0; index < around.length; index += 1) {
-          strip(way.slice(index * 30, index * 30 + 31), scaled(gold, 1.1 * (1 - legible)), 0.05, 0, joined);
-          strip([hub, around[index]], scaled(gold, 0.55 * (1 - legible)), 0.03, 0, joined);
+          strip(way.slice(index * 30, index * 30 + 31), scaled(gold, 1.1 * (1 - legible) * (1 - parted)), 0.05, 0, joined);
+          strip([hub, around[index]], scaled(gold, 0.55 * (1 - legible)), 0.03, 0, joined * (1 - parted));
         }
       }
       const run = (now - plan.circle.at) / plan.circle.ms;
@@ -472,6 +475,22 @@ export function openFlight(gl, { size, plan, window: opening, release }) {
         }
         around.forEach((point, index) => glow(point, 3, scaled(accents[index], 1.3 * fade * Math.exp(-(((head / 30 - index) * 2.4) ** 2)))));
       }
+    }
+    if (plan.meet && now >= plan.meet.at) {
+      const { at, ms } = plan.meet;
+      const past = (now - at) / ms;
+      for (const { points, wait } of meeting) {
+        const [begins, ends] = [0.1 * wait, 0.8 + 0.16 * wait];
+        const head = clamp((past - begins) / (ends - begins), 0, 1) ** 1.6;
+        if (head <= 0) continue;
+        const tail = Math.min(head, clamp((past - ends + 0.12) / 0.42, 0, 1) ** 1.4);
+        for (let step = 0; step < 6; step += 1) {
+          strip(points, scaled(gold, 1.5 + 2.2 * ((step + 1) / 6) ** 4), 0.042, tail + ((head - tail) * step) / 6, tail + ((head - tail) * (step + 1)) / 6);
+        }
+        if (head < 1) glow(points[Math.round(head * (points.length - 1))], 0.34, scaled(ink, 2.6), 1);
+      }
+      const born = share(now, at + ms * 0.45, ms * 0.55) * (1 - share(now, at + ms + 80, 720));
+      if (born > 0) { glow(core, 0.4 + 1.7 * born, scaled(ink, 7 * born), 1); glow(core, 1.5 + 5.5 * born, scaled(gold, 0.9 * born)); }
     }
     return sheets;
   };

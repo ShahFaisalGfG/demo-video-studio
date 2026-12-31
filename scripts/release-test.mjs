@@ -363,6 +363,11 @@ try {
   const filled = applyRecordingPreset({ preset: 'short-vertical', viewport: { width: 1000, height: 900 } });
   assert.deepEqual([filled.viewport.width, filled.outputSize.height, filled.background.padding], [1000, 1920, 36]);
   assert.throws(() => applyRecordingPreset({ preset: 'unknown' }), /Unknown preset/);
+  const sizeOf = (definition) => { const { width, height } = applyRecordingPreset(definition).outputSize ?? {}; return [width, height]; };
+  for (const wide of [{}, { viewport: { width: 1280, height: 720 } }, { preset: 'course-lesson' }, { preset: 'product-demo' }]) assert.deepEqual(sizeOf(wide), [2560, 1440]);
+  assert.deepEqual(sizeOf({ viewport: { width: 800, height: 500 } }), [2304, 1440]);
+  assert.deepEqual(sizeOf({ outputSize: { width: 1920, height: 1080 } }), [1920, 1080], 'a size that is named stays');
+  for (const own of [{ viewport: { width: 400, height: 700 } }, { outputFormat: 'gif' }]) assert.deepEqual(sizeOf(own), [undefined, undefined]);
   const vertical = stageLayout(applyRecordingPreset({ preset: 'short-vertical', stage: { headline: 'Title' } }));
   assert.ok(vertical.content.y > 1920 * 0.17 && vertical.content.y + vertical.content.height < 1920 * 0.74,
     'the window stays between the headline band and the caption band');

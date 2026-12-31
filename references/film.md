@@ -53,7 +53,7 @@ Limit camera moves to two in a clip, and let each view stand for two seconds. Us
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `size`, `fps` | `outputSize`, 60 | Size and rate of the video. The width must be divisible by 4. |
+| `size`, `fps` | `outputSize`, or 1440 pixels high for a wide page; 60 | Size and rate of the video. The width must be divisible by 4. |
 | `captureScale` | 1.5 times the video | How much larger the page is filmed than it is laid out |
 | `margin`, `radius` | 0.04 of the width, 12 | Space around the window, and its round corners in page pixels |
 | `backdrop` | dark blue with a soft light | `color`, `edge`, `glow`, a slowly moving `net`, `parallax`, `border` |
@@ -136,7 +136,7 @@ A scene with `flight` is an animated overview: a camera flies through a dark spa
 ```
 
 - **In the table:** `{ "id": "overview", "flight": "demo/tour.flight.json" }`. Right after a recorded clip, the camera pulls back out of that clip's window, which shrinks into the light in the middle.
-- **`parts`** follow each other in one unbroken flight. `gather` lets the lights take their places on the phrase in `at`. The `id` of a light flies there: `at` is the phrase that opens it, and `steps` holds one phrase for each step, or `null` for a step that comes after the voice. `circle` joins all lights, runs a light around them at `run`, and flies into the light `to` at `dive`.
+- **`parts`** follow each other in one unbroken flight. `gather` lets the lights take their places on the phrase in `at`. The `id` of a light flies there: `at` is the phrase that opens it, and `steps` holds one phrase for each step, or `null` for a step that comes after the voice. `circle` joins all lights, runs a light around them at `run`, and flies into the light `to` at `dive`. With `meet` in place of `dive` and `to`, the gold lines run together into the light in the middle at that phrase, and the flight ends when it is brightest, for a scene that opens out of the light.
 - **Each part has its own voice file,** named by its `id`. `film.mjs voice` speaks them, and the times follow whatever voice you put in.
 - **A chapter card in the same look:** `{ "id": "card-plan", "flight": "demo/tour.flight.json", "light": "plan", "ms": 2500 }`. Right after the flight it goes on from where the camera arrived.
 - **Wind:** every flight has a soft wind, made here from noise. `windDb` sets how loud it is against the voice (-10), and `"wind": false` in the scene leaves it out.

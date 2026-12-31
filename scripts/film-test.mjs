@@ -22,7 +22,7 @@ const { frameAt, scheduleTake } = await import('./lib/film-schedule.mjs');
 const { applyWords, openFilmRenderer } = await import('./lib/film-render.mjs');
 const { checkFlight, planCard, planFlight, readFlight, writeWind } = await import('./lib/film-flight.mjs');
 const { ICONS } = await import('./lib/flight-icons.mjs');
-const { cameraAt: flightCamera, eyeOf, linePieces, onPicture, placeLights } = await import('./lib/flight-motion.mjs');
+const { cameraAt: flightCamera, crossesNames, eyeOf, linePieces, meetingLines, onPicture, placeLights } = await import('./lib/flight-motion.mjs');
 const { sentenceCaptions } = await import('./lib/word-timings.mjs');
 const { changedWords } = await import('./lib/film-compositor.mjs');
 const { TREMBLE_LIMIT, checkClip, checkTimeline, measureTremble } = await import('./lib/film-check.mjs');
@@ -385,6 +385,18 @@ async function checkFlightScene(root) {
     }
   });
   assert.ok(linePieces(plan, places).every((piece) => piece.points.flat().every(Number.isFinite)));
+  const ring = placeLights(Array.from({ length: 5 }, () => ({ steps: ['One', 'Two', 'Three'] })));
+  const round = { stops: ring.map((_, light) => ({ light, open: 0, lands: [500, 1000, 1500], flight: { at: 0, ms: 1000 } })) };
+  for (const { kind, points } of linePieces(round, ring)) {
+    assert.ok(kind !== 'way' || ring.every((place) => !crossesNames(place, points)), 'the line leads around the names of the steps');
+  }
+  const { dive, ...close } = flight.parts.at(-1);
+  const meeting = planFlight({ ...flight, parts: [...flight.parts.slice(0, -1), { ...close, meet: dive }] }, voices, { size: SIZE, fps: 60, opening });
+  assert.deepEqual(checkFlight(meeting), []);
+  assert.equal(meeting.ms, meeting.meet.at + meeting.meet.ms, 'the flight ends when the light in the middle is brightest');
+  const { x, y } = onPicture(eyeOf(flightCamera(meeting, places, meeting.ms)), [0, 0, 0], SIZE);
+  assert.ok(Math.hypot(x - SIZE.width / 2, y - SIZE.height / 2) < 0.01, 'that light stands in the middle of the picture');
+  assert.ok(meetingLines(places).every(({ points }) => points.at(-1).every((value) => value === 0) && points.flat().every(Number.isFinite)));
   for (const [name, icon] of Object.entries(ICONS)) {
     const [first, later] = [icon(0.4), icon(1.3)];
     assert.ok([...first, ...later].every((line) => Number.isFinite(line.light) && line.points.flat().every((value) => Math.abs(value) < 1.45)), `the icon ${name} stays in its box`);

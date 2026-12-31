@@ -10,6 +10,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+/** The size of a wide video that names no other one. */
+export const DEFAULT_OUTPUT = { width: 2560, height: 1440 };
 const DARK_STAGE = { color: '#0b1020', borderRadius: 16, padding: 32 };
 
 export const PRESETS = {
@@ -51,10 +53,10 @@ export const PRESETS = {
       maxDurationSeconds: 140 },
   },
   'course-lesson': {
-    summary: 'Course lecture for Udemy, Teachable, or training: 1920x1080, sidecar captions, stereo audio at -16 LUFS',
+    summary: 'Course lecture for Udemy, Teachable, or training: 16:9 QHD, sidecar captions, stereo audio at -16 LUFS',
     recording: {
       viewport: { width: 1600, height: 900 },
-      outputSize: { width: 1920, height: 1080 },
+      outputSize: { width: 2560, height: 1440 },
       background: { color: '#0b1020', borderRadius: 12, padding: 24 },
     },
     delivery: { captionStyle: { preset: 'clean' }, burnCaptions: false, loudness: 'podcast', audioChannels: 2,
@@ -93,9 +95,19 @@ export function presetFor(name) {
   return preset;
 }
 
-/** A recording definition with its preset's recording defaults filled in (unchanged when it names no preset). */
+/**
+ * A definition with an output size: a wide page is finished 1440 pixels high in its own shape. Tall and square pages, a
+ * GIF, and a definition that names a size stay as they are.
+ */
+function withOutputSize(definition) {
+  const { width, height } = definition.viewport ?? DEFAULT_OUTPUT;
+  if (definition.outputSize || definition.film?.size || definition.outputFormat === 'gif' || width < height * 1.3) return definition;
+  return { ...definition, outputSize: { width: Math.round((DEFAULT_OUTPUT.height * width) / height / 4) * 4, height: DEFAULT_OUTPUT.height } };
+}
+
+/** A recording definition with its preset's recording defaults and an output size filled in. */
 export function applyRecordingPreset(definition) {
-  return definition.preset ? fillDefaults(definition, presetFor(definition.preset).recording) : definition;
+  return withOutputSize(definition.preset ? fillDefaults(definition, presetFor(definition.preset).recording) : definition);
 }
 
 /** The definition file and the files it extends, nearest first. */

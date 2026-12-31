@@ -16,7 +16,7 @@ Demo Video Studio is an Agent Skill that turns a website or desktop workflow int
 - **Steps before the clip.** `film.before` opens a record or sets a filter off camera, so the clip starts where its words start. A target can also be inside a frame, such as an email preview. After a click that makes the page grow, `to` brings the place you show back to the middle.
 - **Evidence while filming.** Film mode checks the `evidence` of a definition on the very pages it films, and keeps no clip that does not show it.
 - **Whole videos from one table.** `film.mjs build` joins recorded clips, moving cards, finished videos, and stills with soft dissolves, one sound track at an even loudness, captions, and chapters. A second folder of voice files replaces the first one scene by scene.
-- **A flight through the big picture.** A `flight` scene shows how a product works as a whole: the camera flies through a dark space from light to light, and the steps draw themselves on the words that name them. Words, icons, colors, and order come from your definition, the wind is made on your computer, and the same lights serve as chapter cards.
+- **A flight through the big picture.** A `flight` scene shows how a product works as a whole: the camera flies through a dark space from light to light, and the steps draw themselves on the words that name them. Words, icons, colors, and order come from your definition, the wind is made on your computer, and the same lights serve as chapter cards. At the close, the lines can run together into one light (`meet`), and the next scene opens out of it.
 - **Captions by sentence.** `"captions": { "style": "sentences" }` leaves no one or two words over, and a sound with its `text` is captioned too. `film.mjs plan --captions` lists them before anything is drawn.
 - **Motion check.** Every film clip is measured for hard starts and stops, jumps, missing or doubled frames, and trembling text. A click that changes nothing on the page is reported.
 - **CC-Gen-Ultimate's voices.** Where that app is installed, `engine: "ccgen"` narrates with its voices, and nothing is installed twice. A voice saved from a person needs their consent recorded in the app.
@@ -27,7 +27,8 @@ Demo Video Studio is an Agent Skill that turns a website or desktop workflow int
 
 ## Changed
 
-- The three browser templates use film mode. Definitions without `"motion": "film"` give the same result as before.
+- The three browser templates use film mode. Definitions without `"motion": "film"` move as before.
+- **1440p is the default.** A wide video that names no size is finished 1440 pixels high, course lessons and the desktop template included. Set `outputSize` for another size. Shorts, feed videos, and GIFs keep theirs.
 - In `verify-steps.mjs`, `scroll` can move to an element or inside a container, and in film mode every step waits for its `readySelector`.
 - `verify-narration.mjs` reads the table of a film as well, and no longer takes the silence before a word for a late caption.
 
