@@ -28,11 +28,15 @@ function captureArgs(capture) {
   throw new Error(`Native desktop capture is unsupported on ${process.platform}.`);
 }
 
-function waitForExit(child) {
-  return new Promise((resolve, reject) => {
+/** Play the steps. The runner stops by itself when its input closes, so it never acts on after this process has ended. */
+function playSteps(python, runner, definitionPath) {
+  const child = spawn(python, ['-I', runner, definitionPath, '--stop-with-parent'], { stdio: ['pipe', 'inherit', 'inherit'] });
+  child.stdin.on('error', () => {});
+  const done = new Promise((resolve, reject) => {
     child.once('error', reject);
-    child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(`FFmpeg exited with code ${code}.`)));
+    child.once('exit', (code) => (code === 0 ? resolve() : reject(new Error(`The desktop steps stopped with code ${code}.`))));
   });
+  return { done, stop: () => child.stdin.end() };
 }
 
 export async function recordDesktop(definitionPath, outputPath) {
@@ -42,7 +46,7 @@ export async function recordDesktop(definitionPath, outputPath) {
   if (capture.type !== 'desktop') throw new Error('Desktop definitions require capture.type="desktop".');
   const python = ensureDesktopEnv();
   const runner = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'desktop-runner.py');
-  execFileSync(python, [runner, definitionPath, '--validate'], { stdio: 'inherit' });
+  execFileSync(python, ['-I', runner, definitionPath, '--validate'], { stdio: 'inherit' });
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   const args = [
     '-hide_banner', '-loglevel', 'warning', ...captureArgs(capture),
@@ -51,25 +55,29 @@ export async function recordDesktop(definitionPath, outputPath) {
   ];
   const recorder = spawn(ffmpegPath, args, { stdio: ['pipe', 'ignore', 'pipe'] });
   let errorOutput = '';
-  recorder.stderr.on('data', (chunk) => { errorOutput += chunk.toString(); });
-  await new Promise((resolve) => setTimeout(resolve, capture.startDelayMs ?? 900));
-  if (recorder.exitCode !== null) throw new Error(`Desktop capture failed to start: ${errorOutput}`);
-  let runnerError;
+  recorder.stderr.on('data', (chunk) => { errorOutput = (errorOutput + chunk).slice(-4000); });
+  // FFmpeg can end at any moment, for example when the screen is locked. The pipe then closes too, and `ended` says why.
+  recorder.stdin.on('error', () => {});
+  const ended = new Promise((resolve) => {
+    recorder.once('error', (error) => resolve(error.message));
+    recorder.once('close', (code) => resolve(code === 0 ? null : `FFmpeg exited with code ${code}. ${errorOutput.trim()}`.trim()));
+  });
+  const whileRecording = (work) => Promise.race([work,
+    ended.then((problem) => { throw new Error(`The desktop capture stopped early. ${problem ?? errorOutput}`.trim()); })]);
+  const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+  let steps = null;
   try {
-    execFileSync(python, [runner, definitionPath], { stdio: 'inherit' });
-    await new Promise((resolve) => setTimeout(resolve, capture.endDelayMs ?? 700));
-  } catch (error) {
-    runnerError = error;
+    await whileRecording(pause(capture.startDelayMs ?? 900));
+    steps = playSteps(python, runner, definitionPath);
+    await whileRecording(steps.done);
+    await whileRecording(pause(capture.endDelayMs ?? 700));
   } finally {
-    recorder.stdin.write('q\n');
-    recorder.stdin.end();
-    try {
-      await waitForExit(recorder);
-    } catch (captureError) {
-      throw new Error(`${captureError.message} ${errorOutput}`.trim());
-    }
+    steps?.stop();
+    recorder.stdin.end('q\n');
+    await ended;
   }
-  if (runnerError) throw runnerError;
+  const problem = await ended;
+  if (problem) throw new Error(problem);
   if (!fs.existsSync(outputPath) || fs.statSync(outputPath).size < 1024) {
     throw new Error('Desktop recorder produced no usable video.');
   }

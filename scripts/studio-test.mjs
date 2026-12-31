@@ -23,11 +23,14 @@ delete process.env.DEMO_BASE_URL;
 // Loaded after the home folder is set, because some paths are read on import.
 const { takeBaseUrl } = await import('./lib/base-url.mjs');
 const { CLONE_MODELS } = await import('./lib/clone-env.mjs');
-const { runtimeScriptsDir, syncScripts, updateRuntimeManifest } = await import('./lib/npm-env.mjs');
+const { downloadVerified } = await import('./lib/download.mjs');
+const { prepareNarration } = await import('./lib/narration-text.mjs');
+const { chromiumInstalled, dependenciesInstalled, runtimeScriptsDir, syncScripts, updateRuntimeManifest } = await import('./lib/npm-env.mjs');
 const { explainFailure, planSetup, testDefinition } = await import('./lib/setup.mjs');
 const { describeUserConfig, narrationFingerprint, readUserConfig, resetUserConfig, setUserConfig, userConfigFile, withUserDefaults,
 } = await import('./lib/user-config.mjs');
-const { listVoices, narrationLanguage, resolveVoice, sampleLine } = await import('./lib/voices.mjs');
+const { narrationLanguage } = await import('./lib/voice-language.mjs');
+const { listVoices, resolveVoice, sampleLine } = await import('./lib/voices.mjs');
 
 /** Run a script and return its exit code and output. */
 function run(script, ...args) {
@@ -153,6 +156,8 @@ function testDefaultsOrder() {
   // A video that names a Kokoro voice must not be spoken by Piper.
   assert.equal(withUserDefaults({ kokoroVoice: 'am_adam' }, user).engine, undefined);
   assert.equal(withUserDefaults({ kokoroVoice: 'am_adam' }, user).fallbackEngine, undefined, 'no fallback to the same engine');
+  assert.equal(withUserDefaults({ fallbackEngine: 'piper' }, user).fallbackEngine, null, 'a fallback that is the default engine is dropped');
+  assert.equal(withUserDefaults({ engine: 'piper', fallbackEngine: 'piper' }, user).fallbackEngine, 'piper', 'a definition that names both keeps its mistake, which is reported');
   assert.equal(withUserDefaults({ voiceCandidates: [{ id: 'a' }, { id: 'b' }] }, user).engine, undefined);
   assert.equal(withUserDefaults({ kokoroLang: 'en-gb' }, { kokoroVoice: 'ff_siwis' }).kokoroVoice, undefined);
   assert.equal(withUserDefaults({ engine: 'clone', cloneVoice: 'b' }, { cloneModel: 'xtts' }).cloneModel, undefined);
@@ -227,6 +232,55 @@ function installStubPackages() {
     fs.writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ name, version: '1.0.0', main: 'index.js' }));
     fs.writeFileSync(path.join(folder, 'index.js'), source);
   }
+  // The package without the program its install script downloads is not a finished install.
+  assert.equal(dependenciesInstalled(runtime), false);
+  fs.writeFileSync(path.join(runtime, 'node_modules', 'ffmpeg-static', 'ffmpeg'), '');
+  assert.equal(dependenciesInstalled(runtime), true);
+  const unfinished = path.join(runtime, '.npm-install-unfinished');
+  fs.writeFileSync(unfinished, '');
+  assert.equal(dependenciesInstalled(runtime), false, 'an install that was stopped is done again');
+  fs.rmSync(unfinished);
+}
+
+/** A browser counts as installed when every part that the installed Playwright drives has finished downloading. */
+function testBrowserParts() {
+  const own = path.join(root, 'browser-home');
+  const browsers = path.join(own, 'browsers');
+  fs.mkdirSync(path.join(own, 'node_modules', 'playwright-core'), { recursive: true });
+  fs.writeFileSync(path.join(own, 'node_modules', 'playwright-core', 'browsers.json'), JSON.stringify({ browsers: [
+    { name: 'chromium', revision: '12' }, { name: 'chromium-headless-shell', revision: '12' }, { name: 'ffmpeg', revision: '3', revisionOverrides: { mac12: '4' } },
+    { name: 'webkit', revision: '9' }] }));
+  const finish = (name) => {
+    fs.mkdirSync(path.join(browsers, name), { recursive: true });
+    fs.writeFileSync(path.join(browsers, name, 'INSTALLATION_COMPLETE'), '');
+  };
+  finish('chromium-12');
+  fs.mkdirSync(path.join(browsers, 'chromium_headless_shell-12'));
+  finish('ffmpeg-4');
+  assert.equal(chromiumInstalled(browsers, own), false, 'a stopped download is not a browser');
+  finish('chromium_headless_shell-12');
+  assert.equal(chromiumInstalled(browsers, own), true);
+}
+
+/** Built-in abbreviations are English: in another language the same letters in lower case are a word. */
+function testAbbreviations() {
+  const english = prepareNarration('Open the api of Json.', {}).spokenText;
+  const italian = prepareNarration('Vai ai dati, poi apri JSON.', { engine: 'kokoro', kokoroVoice: 'if_sara' }).spokenText;
+  assert.ok(!english.includes('Json') && italian.startsWith('Vai ai dati,') && !italian.includes('JSON'), `${english} | ${italian}`);
+  assert.ok(prepareNarration('Apri nuvora.', { engine: 'kokoro', kokoroVoice: 'if_sara', pronunciations: { Nuvora: 'Nu Vora' } }).spokenText.includes('Nu Vora'),
+    'a word the user added counts in any case');
+}
+
+/** What stopped downloads leave behind goes away with the next one; a file another run still writes stays. */
+async function testLeftoverDownloads() {
+  const target = path.join(root, 'downloads', 'model.onnx');
+  fs.mkdirSync(path.dirname(target));
+  const [old, fresh] = [`${target}.1.aa.partial`, `${target}.2.bb.partial`];
+  for (const file of [old, fresh]) fs.writeFileSync(file, 'half');
+  const hours = (Date.now() - 3 * 60 * 60 * 1000) / 1000;
+  fs.utimesSync(old, hours, hours);
+  await assert.rejects(downloadVerified('http://127.0.0.1:1/model.onnx', target, { sha256: '0', idleMs: 2000, label: 'the model' }));
+  assert.deepEqual([fs.existsSync(old), fs.existsSync(fresh)], [false, true]);
 }
 
 function testPreview() {
@@ -413,6 +467,9 @@ try {
   testDefaultsOrder();
   testTemplates();
   await testVoices();
+  testAbbreviations();
+  await testLeftoverDownloads();
+  testBrowserParts();
   installStubPackages();
   testPreview();
   testLinkedHome();

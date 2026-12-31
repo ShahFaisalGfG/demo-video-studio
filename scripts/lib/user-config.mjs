@@ -190,7 +190,11 @@ export function withUserDefaults(narration = {}, user = readUserConfig()) {
     delete defaults.ccgenLanguage;
   }
   const merged = { ...defaults, ...narration };
-  if (!('fallbackEngine' in narration) && merged.fallbackEngine === (merged.engine ?? DEFAULT_ENGINE)) delete merged.fallbackEngine;
+  // A fallback and an engine that come from different places can name the same one, which leaves nothing to fall back to.
+  if (!(narration.engine && 'fallbackEngine' in narration) && merged.fallbackEngine === (merged.engine ?? DEFAULT_ENGINE)) {
+    if (narration.fallbackEngine) merged.fallbackEngine = null;
+    else delete merged.fallbackEngine;
+  }
   return merged;
 }
 

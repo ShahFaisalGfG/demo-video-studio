@@ -133,7 +133,7 @@ Step actions: `wait`, `click`, `clickResponse`, `type`, `fill`, `clear`, `upload
  "action": "upload",
  "selector": "input[type=file]",
  "visualSelector": "button:has-text(\"Choose file\")",
- "files": "${IMPORT_FILE}",
+ "files": "${DEMO_IMPORT_FILE}",
  "narration": "Choose the exported workbook and attach it to this import."
 }
 ```
@@ -307,13 +307,12 @@ Set `quality.cacheVisualCapture: true` to opt into visual caching. The cache key
 | `actionOverheadMs` | `400` | Rough estimate of click/hover animation time; used only to place a clip's silent lead-in, never truncates audio |
 | `initialSilenceMs` | `0` | Optional narration lead-in for a known opening pause; captured page loading is trimmed automatically during compile |
 | `finalSilenceMs` | `0` | Optional trailing narration silence for a measured encoder/page tail that cannot be represented by an action |
-| `venvDir` | - | Explicit override for the isolated Piper venv's location, bypassing the `~/.demo_video`-based default entirely |
 | `pronunciations` | built-in technical terms | Object mapping displayed terms to speech-friendly spellings; caption text remains unchanged. Map spelled abbreviations to plain capitals (`"SPF": "SPF"`) or hyphenated letters (`"AWS": "A-W-S"`), never to spaced letters |
 | `pronunciationFile` | none | JSON pronunciation object relative to the recording definition |
 | `maxSentenceWords` | `28` | Narration lint threshold for sentence length |
 | `strictNarration` | `false` | Fail synthesis when lint finds long sentences or unknown acronyms |
 | `audioMastering` | `true` | Apply high-pass, low-pass, speech compression, loudness normalization, and limiting |
-| `audioMasteringFilter` | built-in speech chain | Advanced FFmpeg filter override for project-specific mastering |
+| `audioMasteringFilter` | built-in speech chain | Advanced FFmpeg filter override for project-specific mastering: known audio filters such as `highpass`, `acompressor`, and `loudnorm` (with named options), separated by commas. Filters that read or write files are refused |
 | `voiceCandidates` | `[]` | Candidate overrides tested on one short calibration passage; fewer than two disables selection |
 | `voiceSelection.mode` | `"cached-asr"` | `"fast"` uses acoustic checks, `"cached-asr"` adds ASR only when already cached, and `"verified"` permits ASR setup/download |
 | `voiceSelection.sampleText` | derived | Stable project calibration text; recommended when several recording parts share one voice |
@@ -337,7 +336,7 @@ The optional root `quality` object supports:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `trimLeadingLoading` | `true` | Detect and remove low-information startup frames captured before the target page is ready |
+| `trimLeadingLoading` | `true`, except for sharp captures | Detect and remove low-information startup frames captured before the target page is ready |
 | `contentEdgeAverage` | `1.5` | Advanced edge-density threshold for meaningful initial content |
 | `stableContentMs` | `500` | Meaningful content must remain present for this long before the trim boundary |
 | `maxLeadingScanSeconds` | `15` | Maximum opening window scanned for page readiness |
@@ -389,7 +388,7 @@ With `--video`, it transcribes the finished soundtrack and compares the whole sc
 
 OCR and image hashes remain the default because they are fast and deterministic. If semantic claim verification is required, use [Qwen3-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct) for the speed-focused local tier. Use [Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) when additional GPU memory is available and GUI reasoning quality matters more than latency. Both model repositories use Apache-2.0. Send only storyboard keyframes that passed OCR and layout checks so the VLM remains a narrow final gate rather than a per-frame cost.
 
-`verify-semantic-evidence.mjs` talks to an OpenAI-compatible `/chat/completions` endpoint. It extracts only configured keyframes, asks the model to judge one visible claim, requires a structured pass/confidence verdict, and writes the inspected JPEGs plus a report. Set `DEMO_VLM_BASE_URL`, `DEMO_VLM_MODEL`, and optionally `DEMO_VLM_API_KEY`. No endpoint is contacted unless `quality.semanticEvidence` is present.
+`verify-semantic-evidence.mjs` talks to an OpenAI-compatible `/chat/completions` endpoint. It extracts only configured keyframes, asks the model to judge one visible claim, requires a structured pass/confidence verdict, and writes the inspected JPEGs plus a report. Set `DEMO_VLM_BASE_URL`, `DEMO_VLM_MODEL`, and optionally `DEMO_VLM_API_KEY`. No endpoint is contacted unless `quality.semanticEvidence` is present. A `baseUrl` in the checks file works for this computer only; for another server, set the same address in `DEMO_VLM_BASE_URL`. `apiKeyEnv` accepts names that start with `DEMO_VLM_`.
 
 ```json
 {
@@ -409,7 +408,7 @@ OCR and image hashes remain the default because they are fast and deterministic.
 
 Set `capture.type` to `desktop` and use the normal narration plus compile commands. `generate-narration.mjs` preserves the definition source directory, then `compile-video.mjs` starts the native recorder instead of Playwright. Platform overrides under `capture.platforms` keep one definition portable across Windows, Linux, and macOS.
 
-Supported desktop actions are `wait`, `move`, `click`, `doubleClick`, `drag`, `type`, `hotkey`, `press`, `scroll`, `screenshot`, `imageClick`, `assertImage`, and `waitImage`. Coordinates accept absolute `x` and `y` or normalized `xRatio` and `yRatio`. Image paths resolve relative to the original recording definition.
+Supported desktop actions are `wait`, `move`, `click`, `doubleClick`, `drag`, `type`, `hotkey`, `press`, `scroll`, `screenshot`, `imageClick`, `assertImage`, and `waitImage`. Coordinates accept absolute `x` and `y` or normalized `xRatio` and `yRatio`. Image paths resolve relative to the original recording definition. `type` accepts every script on Windows, and plain English letters on Linux and macOS, where other text is pasted with a `hotkey` step.
 
 `capture.motion` defaults to `"human"`: the pointer follows a curved, eased reach timed by its length (the same model as the browser cursor), rests briefly before each click, holds the button for a human press length, drags with the button held along the same kind of path, types with a varied rhythm around `interval` (default 0.09 seconds per character) with short pauses after words and punctuation, and turns the wheel in a few steps. `"linear"` restores PyAutoGUI's direct moves and fixed 0.04-second typing. `capture.seed` fixes the random variation; by default it derives from the steps, so a definition replays the same way. Platform overrides under `capture.platforms` apply to the runner as well as the recorder.
 
@@ -431,7 +430,7 @@ Sharp capture (`scripts/lib/sharp-capture.mjs`) is the default for the human cur
 
 `"linear"` keeps testreel's cursor, which draws straight constant-speed lines. testreel builds one nested FFmpeg expression level per cursor move, and FFmpeg's parser stops near 50 levels, after which post-processing fails and testreel keeps the raw capture without cursor, chrome, or background. The adapter therefore refuses more than 48 cursor moves in linear mode, and `compile-video.mjs` refuses any capture whose post-processing failed.
 
-The adapter enforces one matched element by default, scrolls selector actions into view, and supports `check`, `uncheck`, `upload`, `clickResponse`, `assert`, and nested `if` actions. Set `allowMultiple: true` only where the chosen action is intentionally applied to the first matching node. `quality.recorder: "testreel-legacy"` invokes the upstream definition runner for compatibility with old files; advanced owned-adapter actions are not available in that mode.
+The adapter waits for the target and enforces one matched element by default, scrolls selector actions into view, and supports `check`, `uncheck`, `upload`, `clickResponse`, `assert`, and nested `if` actions. Set `allowMultiple: true` only where the chosen action is intentionally applied to the first matching node. `quality.recorder: "testreel-legacy"` invokes the upstream definition runner for compatibility with old files; advanced owned-adapter actions are not available in that mode.
 
 ## Automated skill validation
 
@@ -443,7 +442,7 @@ node "$HOME/.demo_video/scripts/self-test.mjs" --with-ocr
 
 It exercises film mode, the owned adapter, state assertions, conditional actions, pronunciation processing, automatic encoder probing, H.264 GOP patching, and OCR evidence without touching a target project. `.github/workflows/ci.yml` runs the main suite on Windows, macOS, and Linux and runs the OCR gate on Windows. Hardware availability differs across hosted runners, so `auto` must pass by selecting a working hardware encoder or its tested `libx264` fallback.
 
-`${VAR}` substitution works in any string value (testreel resolves these at load time), so `"url": "${DEMO_BASE_URL}"` works across dev/CI/staging without editing the file. Pass the address with `--base-url <url>` to `verify-steps.mjs`, `generate-narration.mjs`, `compile-video.mjs`, or `record-video.mjs`, or set the variable in the environment; the option wins.
+`${NAME}` stands for an environment variable in addresses, selectors, texts, and files, so `"url": "${DEMO_BASE_URL}"` works across dev/CI/staging without editing the file. A variable that is not set stops the run. Other dollar signs, as in "$5", stay as they are, and `$${NAME}` stands for the text `${NAME}`. Variables whose names look like account keys (`TOKEN`, `SECRET`, `API_KEY`, `ACCESS_KEY`, `PRIVATE_KEY`, `CREDENTIAL`) are refused unless they start with `DEMO_`; list one in `DEMO_VIDEO_VARIABLES` to allow it. Pass the address with `--base-url <url>` to `verify-steps.mjs`, `generate-narration.mjs`, `compile-video.mjs`, or `record-video.mjs`, or set the variable in the environment; the option wins.
 
 ## Voice engine choice
 

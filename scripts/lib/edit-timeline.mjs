@@ -50,6 +50,22 @@ export function retimeCues(cues, timeline, allowCutSpeech = false) {
   return result;
 }
 
+/**
+ * The chapters of the edited video. One whose start was cut away begins where the cut ends, unless the next chapter has
+ * begun by then.
+ */
+export function retimeChapters(chapters, timeline) {
+  const ordered = chapters.map((chapter) => ({ title: String(chapter.title), start: Number(chapter.start) }))
+    .sort((left, right) => left.start - right.start);
+  return ordered.flatMap((chapter, index) => {
+    const cut = timeline.cuts.find(([from, to]) => chapter.start >= from && chapter.start < to);
+    const start = cut ? cut[1] : chapter.start;
+    if (cut && start >= (ordered[index + 1]?.start ?? Infinity)) return [];
+    const mapped = mapTime(timeline, start);
+    return mapped === null ? [] : [{ title: chapter.title, start: mapped }];
+  });
+}
+
 /** Map one source time to output time, or null when a cut removes it. */
 export function mapTime(timeline, time) {
   const segment = timeline.segments.find((candidate) => time >= candidate.start - 0.0005 && time <= candidate.end + 0.0005);

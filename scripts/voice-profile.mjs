@@ -27,6 +27,7 @@ import { alignEnvironment, ensureAlignEnv } from './lib/align-venv.mjs';
 import { cloneEnvironment, cloneModel, cloneModelDir, ensureCloneEnv, licenseWarning, listVoiceProfiles, readVoiceProfile,
   resolveCloneModel, voiceProfileDir } from './lib/clone-env.mjs';
 import { demoVideoHome } from './lib/npm-env.mjs';
+import { VOICES_FILE } from './lib/narration-cache.mjs';
 import { readUserConfig } from './lib/user-config.mjs';
 
 const scripts = path.dirname(fileURLToPath(import.meta.url));
@@ -154,8 +155,7 @@ function consent(profile) {
 }
 
 function inputDevice() {
-  if (process.platform === 'darwin') return ['-f', 'avfoundation', '-i', ':0'];
-  if (process.platform === 'linux') return ['-f', 'pulse', '-i', 'default'];
+  if (process.platform === 'darwin') return ['-f', 'avfoundation', '-i', `:${options.device ?? 0}`];
   const list = ffmpeg(['-list_devices', 'true', '-f', 'dshow', '-i', 'dummy']).stderr;
   const name = options.device ?? /"([^"]+)"\s*\(audio\)/.exec(list)?.[1];
   if (!name) throw new Error('No microphone found. Connect one, or record the clip in any app and pass it with --clip.');
@@ -165,8 +165,16 @@ function inputDevice() {
 function record(file) {
   const seconds = Number(options.seconds ?? 30);
   if (!file || !Number.isFinite(seconds) || seconds < 3 || seconds > 120) throw new Error('record <file.wav> [--seconds 3-120]');
+  const linux = process.platform === 'linux';
+  const input = linux ? null : inputDevice();
   console.log(`[voice] recording ${seconds} s from the microphone into ${file}; speak now ...`);
-  const result = ffmpeg(['-y', ...inputDevice(), '-t', String(seconds), '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', file]);
+  // The bundled FFmpeg can't reach the sound server of a Linux desktop; arecord, which desktops come with, can.
+  const result = linux
+    ? spawnSync('arecord', ['-q', '-D', options.device ?? 'default', '-d', String(Math.ceil(seconds)), '-f', 'S16_LE', '-r', '48000', '-c', '1', file], { encoding: 'utf8' })
+    : ffmpeg(['-y', ...input, '-t', String(seconds), '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', file]);
+  if (result.error?.code === 'ENOENT') {
+    throw new Error('Recording needs arecord (package alsa-utils). Install it, or record the clip in any app and pass it with --clip.');
+  }
   if (result.status !== 0) throw new Error(`Recording failed: ${result.stderr.trim().slice(-300)}`);
   console.log(`[voice] saved ${file}`);
 }
@@ -262,10 +270,29 @@ function list() {
   console.log(JSON.stringify(listVoiceProfiles(), null, 2));
 }
 
+/** Whether a folder of clips was made for this voice, or by a version that did not note its voices. */
+function spokenBy(folder, profile) {
+  const file = path.join(folder, VOICES_FILE);
+  return !fs.existsSync(file) || JSON.parse(fs.readFileSync(file, 'utf8')).includes(profile);
+}
+
+/** Delete a project's trials of several voices, and count its files. */
+function removeTrials(projectDir, profile) {
+  const trials = path.join(projectDir, 'voice-selections');
+  let clips = 0;
+  for (const name of fs.existsSync(trials) ? fs.readdirSync(trials) : []) {
+    const folder = path.join(trials, name);
+    if (!spokenBy(folder, profile)) continue;
+    clips += fs.readdirSync(folder).filter((file) => file.endsWith('.wav')).length;
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+  return clips;
+}
+
 /**
- * Delete the profile and every cached copy of audio made with it, in every project cache: the shared clip cache,
- * and each recording's narration clips, assembled tracks, and manifest. Finished videos in project folders belong
- * to the user and are listed, not deleted.
+ * Delete the profile and every cached copy of audio made with it: its preview, and in every project cache the shared
+ * clips, the trials that compared voices, and each recording's narration clips, assembled tracks, and manifest.
+ * Finished videos in project folders belong to the user and are listed, not deleted.
  */
 function remove(profile) {
   const dir = voiceProfileDir(profile);
@@ -275,6 +302,7 @@ function remove(profile) {
   for (const project of fs.existsSync(cacheRoot) ? fs.readdirSync(cacheRoot) : []) {
     const projectDir = path.join(cacheRoot, project);
     if (!fs.statSync(projectDir).isDirectory()) continue;
+    clips += removeTrials(projectDir, profile);
     const clipDir = path.join(projectDir, 'narration-clips');
     for (const meta of fs.existsSync(clipDir) ? fs.readdirSync(clipDir).filter((name) => name.endsWith('.meta.json')) : []) {
       const file = path.join(clipDir, meta);
@@ -285,9 +313,11 @@ function remove(profile) {
     }
     for (const name of fs.readdirSync(projectDir)) {
       const manifestFile = path.join(projectDir, name, 'narration-manifest.json');
-      if (!fs.existsSync(manifestFile)) continue;
-      const { manifest } = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-      if (!manifest.some((entry) => entry.engine === 'clone' && String(entry.voice).startsWith(`${profile} (`))) continue;
+      const noted = path.join(projectDir, name, 'audio', VOICES_FILE);
+      const { manifest } = fs.existsSync(manifestFile) ? JSON.parse(fs.readFileSync(manifestFile, 'utf8')) : { manifest: [] };
+      // A narration that was stopped has clips but no manifest, so the clips' own note counts too.
+      if (!manifest.some((entry) => entry.engine === 'clone' && String(entry.voice).startsWith(`${profile} (`))
+        && !(fs.existsSync(noted) && spokenBy(path.dirname(noted), profile))) continue;
       fs.rmSync(path.join(projectDir, name, 'audio'), { recursive: true, force: true });
       for (const file of ['narration-track.wav', 'narration-mastered.wav', 'narration-manifest.json']) {
         fs.rmSync(path.join(projectDir, name, file), { force: true });
@@ -296,6 +326,7 @@ function remove(profile) {
       recordings.push({ project: fs.existsSync(projectPath) ? fs.readFileSync(projectPath, 'utf8') : project, recording: name });
     }
   }
+  fs.rmSync(path.join(demoVideoHome(), 'previews', `clone-${profile}.wav`), { force: true });
   fs.rmSync(dir, { recursive: true, force: true });
   const isDefault = readUserConfig().cloneVoice === profile;
   console.log(JSON.stringify({ deleted: profile,

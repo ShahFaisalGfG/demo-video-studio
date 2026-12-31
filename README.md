@@ -189,7 +189,7 @@ Screen recordings drift out of date, and redoing one by hand means recording, na
 - **Fast revisions** - replace audio without re-recording, cut intervals, change speed, and patch a short section of a long H.264 video without a full re-encode
 - **Evidence gates** - DOM evidence, OCR and reference-image checks on final frames, and optional semantic checks through a local Qwen3-VL endpoint
 - **Quality checks** - blank and loading frame detection, single-frame flash detection, an optional deglitch pass for desktop captures, pacing analysis, whole-number silence compaction, lossless merging of split recordings, and stream checks on the final MP4
-- **Hardware encoding** with NVENC, Quick Sync, AMF, VAAPI, or VideoToolbox when it preserves detail, and `libx264` otherwise
+- **Hardware encoding** with NVENC, Quick Sync, AMF, or VideoToolbox when it preserves detail, and `libx264` otherwise
 
 ---
 
@@ -285,7 +285,7 @@ Defaults are kept in `~/.demo_video/config.json` and apply to every video that d
 | Electron/WebView through a debug URL | Supported | Supported | Supported |
 | Native desktop capture | `gdigrab` | X11 `x11grab` | `avfoundation` |
 | Native input automation | PyAutoGUI | PyAutoGUI on X11 | PyAutoGUI |
-| Hardware video encoding | NVENC, Quick Sync, AMF | NVENC, Quick Sync, VAAPI when FFmpeg supports it | VideoToolbox |
+| Hardware video encoding | NVENC, Quick Sync, AMF | NVENC, Quick Sync | VideoToolbox |
 | CPU fallback | `libx264` | `libx264` | `libx264` |
 
 Linux Wayland capture varies by compositor and security policy. Use an X11 session, OBS or portal capture, or pass a verified silent recording through `compile-video.mjs --reuse-video`.
@@ -318,7 +318,7 @@ No remote semantic endpoint is contacted unless `quality.semanticEvidence` is co
 
 ## Security
 
-- Keep credentials in environment variables, never in recording definitions.
+- Keep credentials in environment variables, never in recording definitions. A definition can read a variable whose name looks like an account key only when you allow it in `DEMO_VIDEO_VARIABLES`.
 - Treat recording definitions as executable UI automation and review them before running.
 - Use dedicated test accounts and non-production data.
 - Use local semantic endpoints for confidential screens.

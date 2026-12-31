@@ -1,10 +1,13 @@
 import argparse
+import contextlib
 import ctypes
 import hashlib
 import json
 import math
+import os
 import random
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -35,6 +38,9 @@ def validate(definition: dict) -> None:
             raise ValueError(f"Desktop step {index} requires keys.")
         if action == "drag" and not {"toX", "toY"} <= step.keys():
             raise ValueError(f"Desktop step {index} requires toX and toY.")
+        if action == "type" and sys.platform != "win32" and not str(step.get("text", "")).isascii():
+            raise ValueError(f"Desktop step {index} types {step['text']!r}. Letters beyond plain English can be typed on "
+                             "Windows only; paste the text with a hotkey step instead.")
 
 
 def point(step: dict, screen: tuple[int, int]) -> tuple[int | None, int | None]:
@@ -53,6 +59,39 @@ def foreground_title() -> str:
     buffer = ctypes.create_unicode_buffer(user32.GetWindowTextLengthW(window) + 1)
     user32.GetWindowTextW(window, buffer, len(buffer))
     return buffer.value
+
+
+class KeyInput(ctypes.Structure):
+    """KEYBDINPUT of the Windows API."""
+    _fields_ = [("wVk", ctypes.c_uint16), ("wScan", ctypes.c_uint16), ("dwFlags", ctypes.c_uint32),
+                ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class InputEvent(ctypes.Structure):
+    """INPUT of the Windows API with a key in it; the union is as large as its mouse member."""
+    _fields_ = [("type", ctypes.c_uint32), ("key", KeyInput), ("rest", ctypes.c_ubyte * 8)]
+
+
+def type_unicode(char: str) -> None:
+    """Type a character the keyboard layout may not have (Windows); PyAutoGUI leaves such characters out."""
+    units = char.encode("utf-16-le")
+    codes = [int.from_bytes(units[at:at + 2], "little") for at in range(0, len(units), 2)]
+    unicode_key, key_up = 0x0004, 0x0002
+    events = [InputEvent(1, KeyInput(0, code, flags, 0, 0))
+              for flags in (unicode_key, unicode_key | key_up) for code in codes]
+    if ctypes.windll.user32.SendInput(len(events), (InputEvent * len(events))(*events), ctypes.sizeof(InputEvent)) != len(events):
+        raise RuntimeError(f"Windows did not accept the character {char!r}.")
+
+
+def stop_with_parent(gui) -> None:
+    """End this process when its input closes, which happens when the recorder has ended for any reason."""
+    def wait() -> None:
+        sys.stdin.buffer.read()
+        with contextlib.suppress(Exception):
+            gui.mouseUp(_pause=False)
+        os._exit(1)
+
+    threading.Thread(target=wait, daemon=True).start()
 
 
 def minimum_jerk(t: float) -> float:
@@ -178,13 +217,15 @@ class Operator:
 
     def type(self, text: str, interval: float) -> None:
         """Type with a varied rhythm and short pauses after words and punctuation; the mean stays near `interval`."""
-        if not self.human:
-            self.guard()
-            self.gui.write(text, interval=interval)
-            return
         for char in text:
             self.guard()
-            self.gui.write(char, _pause=False)
+            if char.isascii():
+                self.gui.write(char, _pause=False)
+            else:
+                type_unicode(char)
+            if not self.human:
+                time.sleep(interval)
+                continue
             pause = interval * self.rng.uniform(0.55, 1.35)
             if char in " ,.;:!?":
                 pause += interval * self.rng.uniform(0.6, 1.6)
@@ -228,11 +269,19 @@ def locate(gui, step: dict, source_directory: Path):
     return None
 
 
+def middle(gui, box) -> tuple[float, float]:
+    """The middle of a found picture in pointer coordinates. A Retina screen has two picture dots for each of them."""
+    center = gui.center(box)
+    scale = gui.screenshot().width / gui.size()[0] if sys.platform == "darwin" else 1
+    return center.x / scale, center.y / scale
+
+
 def main() -> None:
     """Replay a validated native desktop action definition."""
     parser = argparse.ArgumentParser()
     parser.add_argument("definition")
     parser.add_argument("--validate", action="store_true")
+    parser.add_argument("--stop-with-parent", action="store_true")
     args = parser.parse_args()
     definition = json.loads(Path(args.definition).read_text(encoding="utf-8"))
     validate(definition)
@@ -243,6 +292,8 @@ def main() -> None:
     # Imported only for a live run: validation must work on hosts without a display.
     import pyautogui
 
+    if args.stop_with_parent:
+        stop_with_parent(pyautogui)
     capture = capture_settings(definition)
     pyautogui.FAILSAFE = capture.get("failSafe", True)
     pyautogui.PAUSE = capture.get("actionPauseSeconds", 0.15)
@@ -281,8 +332,7 @@ def main() -> None:
                 raise RuntimeError(f"{'Clickable' if action == 'imageClick' else 'Required'} image was not visible: "
                                    f"{step['image']}")
             if action == "imageClick":
-                center = pyautogui.center(location)
-                operator.click(center.x, center.y)
+                operator.click(*middle(pyautogui, location))
         if action != "wait":
             time.sleep(float(step.get("pauseAfter", 500)) / 1000)
 

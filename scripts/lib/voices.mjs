@@ -5,11 +5,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ccgenVoices, findCcgenVoice, usableCcgenVoice } from './ccgen-env.mjs';
 import { listVoiceProfiles, resolveCloneModel } from './clone-env.mjs';
-import { DEFAULT_KOKORO_VOICE, KOKORO_MODELS, KOKORO_VOICES, KOKORO_VOICE_FILE, kokoroModelAsset, kokoroModelDir,
+import { KOKORO_MODELS, KOKORO_VOICES, KOKORO_VOICE_FILE, kokoroModelAsset, kokoroModelDir,
   kokoroModelsPresent } from './kokoro-env.mjs';
 import { dependenciesInstalled } from './npm-env.mjs';
-import { DEFAULT_ENGINE, DEFAULT_PIPER_VOICE, piperVoiceDir, piperVoicePresent } from './synthesize.mjs';
+import { piperVoiceDir, piperVoicePresent } from './synthesize.mjs';
 import { PIPER_VOICE_PATTERN } from './user-config.mjs';
+import { KOKORO_LANGUAGES } from './voice-language.mjs';
 
 const PIPER_CATALOG_URL = 'https://huggingface.co/rhasspy/piper-voices/resolve/main/voices.json';
 const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -17,10 +18,6 @@ const CATALOG_TIMEOUT_MS = 15_000;
 
 /** Engine names as the user sees them. */
 export const PROVIDERS = { kokoro: 'Kokoro', piper: 'Piper', 'tiny-tts': 'TinyTTS', clone: 'Cloned voices', ccgen: 'CC-Gen-Ultimate' };
-const KOKORO_LANGUAGES = {
-  a: ['en-US', 'English'], b: ['en-GB', 'English'], e: ['es', 'Spanish'], f: ['fr', 'French'], h: ['hi', 'Hindi'],
-  i: ['it', 'Italian'], j: ['ja', 'Japanese'], p: ['pt-BR', 'Portuguese'], z: ['zh', 'Chinese'],
-};
 const SAMPLE_LINES = {
   en: 'Hello. This is how I sound when I narrate your next video.',
   de: 'Hallo. So klinge ich, wenn ich dein nächstes Video spreche.',
@@ -37,20 +34,6 @@ const SAMPLE_LINES = {
   ur: 'السلام علیکم۔ آپ کی اگلی ویڈیو میں میری آواز ایسی ہوگی۔',
   zh: '你好。这就是我为你的下一个视频配音的声音。',
 };
-
-/** The two-letter language a narrationConfig speaks, as speech recognition expects it. */
-export function narrationLanguage(config = {}) {
-  const engine = config.engine ?? DEFAULT_ENGINE;
-  if (engine === 'kokoro') {
-    return (config.kokoroLang ?? KOKORO_LANGUAGES[(config.kokoroVoice ?? DEFAULT_KOKORO_VOICE)[0]]?.[0] ?? 'en')
-      .replace(/^cmn/, 'zh').split('-')[0].toLowerCase();
-  }
-  if (engine === 'piper') {
-    return /^([a-z]{2,3})_/.exec(config.piperModel ? path.basename(config.piperModel) : config.piperVoice ?? DEFAULT_PIPER_VOICE)?.[1] ?? 'en';
-  }
-  if (engine === 'ccgen') return config.ccgenLanguage ?? findCcgenVoice(config.ccgenVoice)?.language ?? 'en';
-  return engine === 'clone' ? config.cloneLanguage ?? 'en' : 'en';
-}
 
 /** A sample line in a language, or null when the skill has none for it. */
 export function sampleLine(language) {

@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { demoVideoHome } from './npm-env.mjs';
-import { runInstaller, systemPython, venvBin } from './python-venv.mjs';
+import { createEnvironment, runInstaller, systemPython, venvBin, venvPython } from './python-venv.mjs';
 
 const VENV_DIRNAME = '.demovideo_venv';
 const MIN_PIPER_VERSION = '1.6.0';
@@ -29,11 +29,6 @@ const MIN_PIPER_VERSION = '1.6.0';
 const PIPER_REQUIREMENT = `piper-tts>=${MIN_PIPER_VERSION},<2`;
 
 let cached;
-
-function resolveVenvDir(cfg = {}) {
-  if (cfg.venvDir) return cfg.venvDir;
-  return path.join(demoVideoHome(), VENV_DIRNAME);
-}
 
 function isHealthy(venvDir) {
   const piperBin = venvBin(venvDir, 'piper');
@@ -48,7 +43,7 @@ function isHealthy(venvDir) {
 
 function installedVersion(venvDir) {
   try {
-    const out = execFileSync(venvBin(venvDir, 'pip'), ['show', 'piper-tts'], {
+    const out = execFileSync(venvPython(venvDir), ['-I', '-m', 'pip', 'show', 'piper-tts'], {
       encoding: 'utf-8',
       timeout: 15_000,
     });
@@ -73,9 +68,9 @@ function isAtLeast(version, min) {
 function createVenv(venvDir) {
   fs.mkdirSync(path.dirname(venvDir), { recursive: true });
   console.log(`[piper-venv] creating isolated venv at ${venvDir} ...`);
-  runInstaller(systemPython('Piper narration'), ['-m', 'venv', venvDir], `Python could not create ${venvDir}.`);
+  createEnvironment(venvDir, systemPython('Piper narration'), `Python could not create ${venvDir}.`);
   console.log('[piper-venv] installing piper-tts ...');
-  runInstaller(venvBin(venvDir, 'pip'), ['install', '--quiet', PIPER_REQUIREMENT], 'Piper did not install.');
+  runInstaller(venvPython(venvDir), ['-I', '-m', 'pip', 'install', '--quiet', PIPER_REQUIREMENT], 'Piper did not install.');
 }
 
 function repairVenv(venvDir) {
@@ -86,20 +81,19 @@ function repairVenv(venvDir) {
 
 function updateVenv(venvDir) {
   console.log(`[piper-venv] installing ${PIPER_REQUIREMENT} in ${venvDir} ...`);
-  runInstaller(venvBin(venvDir, 'pip'), ['install', '--quiet', '--upgrade', PIPER_REQUIREMENT], 'Piper did not update.');
+  runInstaller(venvPython(venvDir), ['-I', '-m', 'pip', 'install', '--quiet', '--upgrade', PIPER_REQUIREMENT], 'Piper did not update.');
 }
 
 /**
  * Ensures the dedicated venv exists, isn't corrupted, and meets the minimum
  * piper-tts version, self-healing whichever of those isn't true. Returns the
- * venv's `piper` and `python` binary paths, plus the venv directory itself
- * (so callers can nest other venv-local caches, e.g. voice models,
- * consistently alongside it rather than in the project).
+ * venv's `piper` and `python` binary paths.
  */
-export function ensurePiperEnv(cfg = {}) {
+export function ensurePiperEnv() {
   if (cached) return cached;
 
-  const venvDir = resolveVenvDir(cfg);
+  // A definition can come from anyone, so it never names this folder: a damaged one is deleted and made again.
+  const venvDir = path.join(demoVideoHome(), VENV_DIRNAME);
 
   if (!fs.existsSync(venvDir)) {
     createVenv(venvDir);
@@ -113,9 +107,8 @@ export function ensurePiperEnv(cfg = {}) {
   }
 
   cached = {
-    venvDir,
     piperBin: venvBin(venvDir, 'piper'),
-    pythonBin: venvBin(venvDir, 'python'),
+    pythonBin: venvPython(venvDir),
   };
   return cached;
 }

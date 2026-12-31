@@ -12,8 +12,8 @@ Report suspected command injection, unsafe path handling, credential exposure, u
 
 - Recording definitions can click, type, upload files, and control native input. Review definitions before execution.
 - Run demonstrations with dedicated test accounts and non-production data unless the user authorizes another environment.
-- Store credentials in environment variables and redact captured secrets.
-- Semantic evidence sends screenshots to the configured endpoint. Use a local endpoint for confidential applications.
+- Store credentials in environment variables and redact captured secrets. A definition reads variables by name; names that look like account keys (`TOKEN`, `SECRET`, `API_KEY`, and similar) are refused unless they start with `DEMO_` or `DEMO_VIDEO_VARIABLES` lists them.
+- Semantic evidence sends screenshots to the configured endpoint. Use a local endpoint for confidential applications. A checks file cannot choose a server outside this computer by itself, and `apiKeyEnv` accepts only names that start with `DEMO_VLM_`.
 - Downloaded browser and model artifacts remain under `~/.demo_video`; delete that directory to remove cached runtimes.
 - Skill updates install only after the release manifest's ECDSA signature and the archive's SHA-256 checksum match, and only when the user runs or approves `update-skill.mjs`.
 - macOS Accessibility, macOS Screen Recording, Linux display access, and Windows desktop control should be granted only while needed.

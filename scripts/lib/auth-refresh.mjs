@@ -1,14 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
-
-function resolveVars(value) {
-  if (typeof value !== 'string') return value;
-  return value.replace(/\$\{?([A-Z0-9_]+)\}?/g, (_, variable) => process.env[variable] ?? '');
-}
+import { locatorText, resolveVars } from './variables.mjs';
 
 async function runAuthStep(page, step) {
-  const selector = step.selector ? resolveVars(step.selector) : null;
+  const selector = step.selector ? locatorText(step.selector) : null;
   switch (step.action) {
     case 'fill':
       await page.locator(selector).fill(resolveVars(step.text));
@@ -43,6 +39,7 @@ async function stateWorks(definition, statePath, browser) {
   const maxAgeMinutes = definition.authRefresh.maxAgeMinutes ?? 45;
   const ageMs = Date.now() - fs.statSync(statePath).mtimeMs;
   if (ageMs > maxAgeMinutes * 60_000) return false;
+  const address = resolveVars(definition.url);
   let context;
   try {
     context = await browser.newContext({
@@ -52,10 +49,10 @@ async function stateWorks(definition, statePath, browser) {
       extraHTTPHeaders: definition.headers,
     });
     const page = await context.newPage();
-    await page.goto(resolveVars(definition.url), { waitUntil: 'domcontentloaded', timeout: 20_000 });
+    await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 20_000 });
     const selector = definition.authRefresh.validateSelector ?? definition.waitForSelector;
     if (selector) {
-      await page.locator(resolveVars(selector)).first().waitFor({ state: 'visible', timeout: 8000 });
+      await page.locator(locatorText(selector)).first().waitFor({ state: 'visible', timeout: 8000 });
     }
     if (definition.authRefresh.rejectUrlPattern && new RegExp(definition.authRefresh.rejectUrlPattern).test(page.url())) {
       return false;
@@ -93,7 +90,7 @@ export async function ensureAuthState(definition) {
         await page.waitForURL(new RegExp(definition.authRefresh.readyUrlPattern), { timeout: 30_000 });
       }
       if (definition.authRefresh.readySelector) {
-        await page.locator(resolveVars(definition.authRefresh.readySelector)).first().waitFor({
+        await page.locator(locatorText(definition.authRefresh.readySelector)).first().waitFor({
           state: 'visible', timeout: 15_000,
         });
       }

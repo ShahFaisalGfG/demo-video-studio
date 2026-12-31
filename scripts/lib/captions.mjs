@@ -1,3 +1,5 @@
+import { separator, splitWords, wrapUnspaced } from './text-words.mjs';
+
 /** Parse ordered SRT cues with strict timestamps and non-overlapping intervals. */
 export function parseSrt(contents) {
   const source = contents.replace(/^\uFEFF/, '').trim();
@@ -50,9 +52,9 @@ function assColour(hex) {
   return `${b}${g}${r}`;
 }
 
-/** Strip markup and escape the characters libass would read as override tags. */
+/** Strip the markup of SRT files and escape the characters libass would read as override tags. Other text in angle brackets stays. */
 function escapeText(text) {
-  return text.replace(/<[^>]+>/g, '').replaceAll('\\', '＼').replaceAll('{', '｛').replaceAll('}', '｝').replace(/\r?\n/g, '\\N');
+  return text.replace(/<\/?(?:b|i|u|s|font)(?:\s[^>]*)?>/gi, '').replaceAll('\\', '＼').replaceAll('{', '｛').replaceAll('}', '｝').replace(/\r?\n/g, '\\N');
 }
 
 /** The style each preset starts from; explicit options override it. Sizes scale with the frame. */
@@ -78,7 +80,7 @@ function presetStyle(preset, width, height) {
 
 /** Words of one cue with times: its timed words when they match the cue text, else spread by word length. */
 function cueWords(cue, words) {
-  const texts = cue.text.split(/\s+/).filter(Boolean);
+  const texts = splitWords(cue.text);
   const inside = (words ?? []).filter((word) => {
     const middle = (word.start + word.end) / 2;
     return middle >= cue.start - 0.05 && middle <= cue.end + 0.05;
@@ -111,7 +113,7 @@ function highlightEvents(cues, words, style) {
           return itemIndex === index
             ? `{\\c&H${highlight}&\\fscx112\\fscy112\\t(0,90,\\fscx100\\fscy100)}${shown}{\\r}`
             : shown;
-        }).join(' ');
+        }).reduce((whole, shown, itemIndex) => whole + separator(line[itemIndex - 1].text, line[itemIndex].text) + shown);
         events.push({ start: word.start, end, text });
       });
     }
@@ -145,10 +147,12 @@ export function formatAss(cues, width, height, options = {}, words = null) {
   if (preset === 'creator' && !(Number.isInteger(style.wordsPerLine) && style.wordsPerLine > 0)) {
     throw new Error('wordsPerLine must be a positive whole number.');
   }
+  // Players wrap a caption at its spaces, so one in a script without spaces gets its line breaks here.
+  const lineColumns = Math.max(8, Math.floor(((width - 2 * style.sideMargin) / style.size) * 1.9));
   const events = preset === 'creator'
     ? highlightEvents(cues, words, style)
     : cues.map((cue) => ({ start: cue.start, end: cue.end,
-      text: escapeText(style.uppercase ? cue.text.toUpperCase() : cue.text) }));
+      text: escapeText(wrapUnspaced(style.uppercase ? cue.text.toUpperCase() : cue.text, lineColumns)) }));
   return `[Script Info]\nScriptType: v4.00+\nPlayResX: ${width}\nPlayResY: ${height}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n`
     + `[V4+ Styles]\n${STYLE_FORMAT}\n`
     + `Style: Default,${style.font},${style.size},&H00FFFFFF,&H00FFFFFF,&H00000000,${style.back},${style.bold ? -1 : 0},0,0,0,100,100,0,0,`

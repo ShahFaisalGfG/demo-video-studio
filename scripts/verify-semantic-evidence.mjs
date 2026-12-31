@@ -20,6 +20,15 @@ const rawConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 const checks = Array.isArray(rawConfig) ? rawConfig : rawConfig.checks;
 if (!Array.isArray(checks) || checks.length === 0) throw new Error('Semantic checks must be a non-empty array.');
 const baseUrl = rawConfig.baseUrl ?? process.env.DEMO_VLM_BASE_URL ?? 'http://127.0.0.1:8080/v1';
+// The checks file can come from someone else: it must not choose a server on the internet for your pictures and your key.
+const { hostname } = new URL(baseUrl);
+const onThisComputer = hostname === 'localhost' || hostname === '[::1]' || /^127\./.test(hostname);
+if (rawConfig.baseUrl && !onThisComputer && rawConfig.baseUrl !== process.env.DEMO_VLM_BASE_URL) {
+  throw new Error(`${configPath} would send pictures of the video to ${baseUrl}. If you want that, set DEMO_VLM_BASE_URL to this address.`);
+}
+if (rawConfig.apiKeyEnv && !/^DEMO_VLM_\w+$/.test(rawConfig.apiKeyEnv)) {
+  throw new Error(`apiKeyEnv must name a variable that starts with DEMO_VLM_, not ${rawConfig.apiKeyEnv}.`);
+}
 const model = rawConfig.model ?? process.env.DEMO_VLM_MODEL ?? 'Qwen/Qwen3-VL-2B-Instruct';
 const apiKey = process.env[rawConfig.apiKeyEnv ?? 'DEMO_VLM_API_KEY'];
 const reportPath = reportPathArg ?? path.join(path.dirname(configPath), 'semantic-evidence-report.json');
@@ -38,6 +47,7 @@ for (let index = 0; index < checks.length; index++) {
   const filters = check.crop
     ? ['-vf', `crop=${check.crop.width}:${check.crop.height}:${check.crop.x}:${check.crop.y},scale=1280:-2`]
     : ['-vf', 'scale=1280:-2'];
+  fs.rmSync(frame, { force: true });
   execFileSync(ffmpegPath, ['-ss', timestamp.toFixed(3), '-i', videoPath, ...filters,
     '-frames:v', '1', '-q:v', '3', '-y', frame], { stdio: 'ignore' });
   if (!fs.existsSync(frame)) throw new Error(`No frame exists at ${timestamp.toFixed(3)}s.`);

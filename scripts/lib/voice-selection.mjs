@@ -5,6 +5,8 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { synthesize } from './synthesize.mjs';
 import { prepareNarration } from './narration-text.mjs';
+import { noteVoices } from './narration-cache.mjs';
+import { narrationLanguage } from './voice-language.mjs';
 import { ALIGN_MODEL_DIR, alignEnvReady, alignEnvironment, alignPython, ensureAlignEnv } from './align-venv.mjs';
 
 function candidateId(candidate, index) {
@@ -57,7 +59,7 @@ function modelCached(modelDir, model) {
   const hub = path.join(modelDir, 'hub');
   if (!fs.existsSync(hub)) return false;
   const token = model.replaceAll('/', '--').replaceAll('.', '-').toLowerCase();
-  return fs.readdirSync(hub).some((entry) => entry.toLowerCase().replaceAll('.', '-').includes(token));
+  return fs.readdirSync(hub).some((entry) => entry.toLowerCase().replaceAll('.', '-').endsWith(`-${token}`));
 }
 
 function selectionText(lines, config) {
@@ -72,7 +74,9 @@ export async function selectVoice(config, narrationLines, projectCache, definiti
   const rawSample = selectionText(narrationLines, config);
   const prepared = prepareNarration(rawSample, config, definitionDir);
   const mode = config.voiceSelection?.mode ?? 'cached-asr';
-  const model = config.voiceSelection?.asrModel ?? 'tiny.en';
+  const settings = candidates.map((candidate) => ({ ...config, ...candidate, voiceCandidates: undefined, voiceSelection: undefined }));
+  const languages = settings.map(narrationLanguage);
+  const model = config.voiceSelection?.asrModel ?? (languages.every((language) => language === 'en') ? 'tiny.en' : 'tiny');
   const hash = crypto.createHash('sha256').update(JSON.stringify({
     sample: prepared.spokenText,
     config,
@@ -83,29 +87,24 @@ export async function selectVoice(config, narrationLines, projectCache, definiti
   const selectionDir = path.join(projectCache, 'voice-selections', hash);
   const reportPath = path.join(selectionDir, 'report.json');
   const modelDir = ALIGN_MODEL_DIR;
+  const chosen = (report) => ({ ...config, ...candidates[report.selectedIndex], selectedVoice: report.selected });
   const canUseCachedAsr = alignEnvReady() && modelCached(modelDir, model);
   fs.mkdirSync(selectionDir, { recursive: true });
   if (fs.existsSync(reportPath)) {
     const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-    const selectedIndex = candidates.findIndex((candidate, index) => candidateId(candidate, index) === report.selected);
     const shouldUpgrade = (mode === 'verified' || (mode === 'cached-asr' && canUseCachedAsr))
       && report.mode !== 'asr-and-acoustic';
-    if (selectedIndex >= 0 && !shouldUpgrade) return {
-      config: { ...config, ...candidates[selectedIndex], selectedVoice: report.selected },
-      report: { ...report, cached: true },
-    };
+    if (candidates[report.selectedIndex] && !shouldUpgrade) return { config: chosen(report), report: { ...report, cached: true } };
   }
 
-  const base = { ...config };
-  delete base.voiceCandidates;
-  delete base.voiceSelection;
+  noteVoices(selectionDir, settings);
   const scoredCandidates = [];
   for (let index = 0; index < candidates.length; index++) {
     const candidate = candidates[index];
     const id = candidateId(candidate, index);
     const audioPath = path.join(selectionDir, `${String(index + 1).padStart(2, '0')}.wav`);
-    if (!fs.existsSync(audioPath)) await synthesize(prepared.spokenText, audioPath, { ...base, ...candidate });
-    scoredCandidates.push({ id, path: audioPath, wordCount: prepared.spokenText.split(/\s+/).length,
+    if (!fs.existsSync(audioPath)) await synthesize(prepared.spokenText, audioPath, settings[index]);
+    scoredCandidates.push({ id, index, path: audioPath, wordCount: prepared.spokenText.split(/\s+/).length,
       ...pcmMetrics(audioPath, prepared.spokenText.split(/\s+/).length) });
   }
 
@@ -118,7 +117,8 @@ export async function selectVoice(config, narrationLines, projectCache, definiti
       expected: prepared.spokenText,
       model,
       modelDir,
-      candidates: scoredCandidates.map(({ id, path: audioPath, wordCount }) => ({ id, path: audioPath, wordCount })),
+      candidates: scoredCandidates.map(({ id, index, path: audioPath, wordCount }) => ({ id, index, path: audioPath, wordCount,
+        language: languages[index] })),
     }, null, 2));
     const scorer = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'score-voices.py');
     execFileSync(pythonBin, [scorer, manifestPath, reportPath], {
@@ -130,15 +130,11 @@ export async function selectVoice(config, narrationLines, projectCache, definiti
   } else {
     const results = scoredCandidates.map((candidate) => ({ ...candidate, score: candidate.acousticScore }))
       .sort((left, right) => right.score - left.score);
-    report = { selected: results[0].id, mode: 'acoustic-fast', results };
+    report = { selected: results[0].id, selectedIndex: results[0].index, mode: 'acoustic-fast', results };
   }
   report.sampleText = prepared.displayText;
   report.spokenText = prepared.spokenText;
   report.cached = false;
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
-  const selectedIndex = candidates.findIndex((candidate, index) => candidateId(candidate, index) === report.selected);
-  return {
-    config: { ...config, ...candidates[selectedIndex], selectedVoice: report.selected },
-    report,
-  };
+  return { config: chosen(report), report };
 }

@@ -4,7 +4,7 @@
 // frame, which gives the soft blur of a film camera.
 
 import { ICONS } from './flight-icons.mjs';
-import { LIGHT, STATION, VIEW, add, cameraAt, clamp, ease, eyeOf, inWorld, linePieces, meetingLines, mix, onPicture, placeLights, span } from './flight-motion.mjs';
+import { LIGHT, STATION, VIEW, add, cameraAt, clamp, ease, eyeOf, inWorld, linePieces, meetingLines, mix, onPicture, placeLights, span, zoomOf } from './flight-motion.mjs';
 
 const CAMERA = `
 uniform vec3 eye, axisX, axisY, axisZ; uniform vec2 frame; uniform float zoom, reachFar;
@@ -179,7 +179,7 @@ export function openFlight(gl, { size, plan, window: opening, release }) {
   const { width: W, height: H } = size;
   if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('This browser cannot draw the light of a flight scene.');
   gl.getExtension('OES_texture_float_linear');
-  const zoom = H / 2 / Math.tan((VIEW.fov * Math.PI) / 360);
+  const zoom = zoomOf(size);
   const places = placeLights(plan.lights);
   const pieces = linePieces(plan, places);
   const meeting = plan.meet ? meetingLines(places) : [];
@@ -264,7 +264,9 @@ export function openFlight(gl, { size, plan, window: opening, release }) {
   };
 
   /** Text as a texture of its opacity, `tall` world units for the height of its type, in one or two centered lines. */
-  const lettering = (text, tall, { spacing = 0, centered = false, most = Infinity } = {}) => {
+  const lettering = (text, tall, { spacing: wanted = 0, centered = false, most = Infinity } = {}) => {
+    // Letters of these scripts are joined; space between them would take a word apart.
+    const spacing = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Mongolian}\p{Script=Devanagari}\p{Script=Bengali}]/u.test(text) ? 0 : wanted;
     const pixels = Math.min(320, Math.ceil((tall * zoom * 2.1) / VIEW.distance));
     const measure = new OffscreenCanvas(4, 4).getContext('2d');
     const font = `${plan.weight ?? 400} ${pixels}px ${plan.font}`;

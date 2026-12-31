@@ -31,8 +31,7 @@ function voiceIdentity(engine, config) {
       ? [fs.statSync(model).size, fs.statSync(model).mtimeMs,
         fs.existsSync(`${model}.json`) ? fs.readFileSync(`${model}.json`, 'utf8') : null]
       : null;
-    return { voice: config.piperVoice ?? DEFAULT_PIPER_VOICE, model, identity, speaker: config.piperSpeaker,
-      venv: config.venvDir };
+    return { voice: config.piperVoice ?? DEFAULT_PIPER_VOICE, model, identity, speaker: config.piperSpeaker };
   }
   if (engine === 'clone') {
     // The profile's reference changes when the voice is re-recorded or its words are corrected, so old clips are never reused.
@@ -46,6 +45,15 @@ function voiceIdentity(engine, config) {
     return { voice: key, fingerprint, model: config.ccgenModel ?? DEFAULT_CCGEN_MODEL, language: config.ccgenLanguage ?? language };
   }
   return { speaker: config.speaker ?? 'MALE' };
+}
+
+/** File beside a folder's clips that lists the cloned voices they may be spoken in, so deleting a voice finds them all. */
+export const VOICES_FILE = 'voices.json';
+
+/** Note, before speaking, the cloned voices a folder's clips may be spoken in. */
+export function noteVoices(folder, configs) {
+  const names = [...new Set(configs.map((config) => config?.cloneVoice).filter(Boolean))];
+  fs.writeFileSync(path.join(folder, VOICES_FILE), JSON.stringify(names));
 }
 
 /** What the engine reported about a cached clip (word timings, cloning checks), kept beside the clip. */

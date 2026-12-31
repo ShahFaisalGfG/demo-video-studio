@@ -33,16 +33,35 @@ export function projectCacheDir(home = demoVideoHome()) {
   return directory;
 }
 
+/** Marks an npm install that has not finished, so one that was stopped halfway is done again. */
+function unfinishedInstall(home) {
+  return path.join(home, '.npm-install-unfinished');
+}
+
+/** Whether the ffmpeg-static package holds the program that its own install script downloads. */
+function ffmpegDownloaded(home) {
+  const folder = path.join(home, 'node_modules', 'ffmpeg-static');
+  return Boolean(process.env.FFMPEG_BIN) || ['ffmpeg', 'ffmpeg.exe'].some((name) => fs.existsSync(path.join(folder, name)));
+}
+
 /** Whether every npm package the pipeline needs is installed. */
 export function dependenciesInstalled(home = demoVideoHome()) {
-  return Object.keys(REQUIRED_DEPS).every((dependency) =>
+  return !fs.existsSync(unfinishedInstall(home)) && ffmpegDownloaded(home) && Object.keys(REQUIRED_DEPS).every((dependency) =>
     fs.existsSync(path.join(home, 'node_modules', dependency, 'package.json')),
   );
 }
 
-/** Whether Chromium is installed in the isolated runtime. */
-export function chromiumInstalled(browserPath = browsersDir()) {
-  return fs.existsSync(browserPath) && fs.readdirSync(browserPath).some((entry) => entry.startsWith('chromium'));
+/**
+ * Whether the browsers that the installed Playwright drives are complete: Chromium, the smaller build it starts without
+ * a window, and its FFmpeg. Playwright marks each finished download.
+ */
+export function chromiumInstalled(browserPath = browsersDir(), home = demoVideoHome()) {
+  const list = path.join(home, 'node_modules', 'playwright-core', 'browsers.json');
+  if (!fs.existsSync(list)) return false;
+  const { browsers } = JSON.parse(fs.readFileSync(list, 'utf8'));
+  return browsers.filter(({ name }) => ['chromium', 'chromium-headless-shell', 'ffmpeg'].includes(name))
+    .every(({ name, revision, revisionOverrides = {} }) => [revision, ...Object.values(revisionOverrides)].some((number) =>
+      fs.existsSync(path.join(browserPath, `${name.replaceAll('-', '_')}-${number}`, 'INSTALLATION_COMPLETE'))));
 }
 
 /** Load a CommonJS package of the isolated runtime from any copy of the scripts; null before it is installed. */
@@ -130,8 +149,16 @@ export function ensureIsolatedDeps() {
   const installPackages = updateRuntimeManifest(packagePath) || !dependenciesInstalled(home);
   if (installPackages) {
     console.log(`[bootstrap] installing pipeline packages in ${home} ...`);
+    fs.writeFileSync(unfinishedInstall(home), '');
+    // npm takes a package whose install script never finished for a complete one, unless the package is gone.
+    if (!ffmpegDownloaded(home)) {
+      fs.rmSync(path.join(home, 'node_modules', 'ffmpeg-static'), { recursive: true, force: true });
+      fs.rmSync(path.join(home, 'node_modules', '.package-lock.json'), { force: true });
+    }
     try {
-      runNpm('npm install --no-audit --no-fund', home, 'npm did not install the pipeline packages.');
+      // The install scripts fetch FFmpeg, so a user setting that turns scripts off must not apply here.
+      runNpm('npm install --no-audit --no-fund --ignore-scripts=false', home, 'npm did not install the pipeline packages.');
+      fs.rmSync(unfinishedInstall(home), { force: true });
     } catch (error) {
       // The next run must see the packages as still missing, so the earlier manifest comes back.
       if (manifestBefore) fs.writeFileSync(packagePath, manifestBefore);

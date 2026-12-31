@@ -78,6 +78,18 @@ export function runInstaller(command, args, failure) {
   }
 }
 
+/** Create a venv. The installer runs isolated, so a module in the user's project can't stand in for one of Python's. */
+export function createEnvironment(venvDir, python, failure) {
+  fs.mkdirSync(path.dirname(venvDir), { recursive: true });
+  try {
+    runInstaller(python, ['-I', '-m', 'venv', venvDir], failure);
+  } catch (error) {
+    // Debian without python3-venv leaves an environment that starts but has no pip.
+    fs.rmSync(venvDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 /** Return a console script or interpreter path inside a venv. */
 export function venvBin(venvDir, exe) {
   return process.platform === 'win32'
@@ -120,21 +132,20 @@ export function ensureVenv(venvDir, spec) {
   const key = `${venvDir}|${spec.imports.join(',')}`;
   if (ready.has(key)) return ready.get(key);
   const python = venvPython(venvDir);
-  if (fs.existsSync(venvDir) && !runs(python, ['--version'])) {
-    console.warn(`[${spec.purpose}] ${venvDir} has no working interpreter; recreating it.`);
-    fs.rmSync(venvDir, { recursive: true, force: true });
-  }
-  if (!fs.existsSync(python)) {
-    fs.mkdirSync(path.dirname(venvDir), { recursive: true });
-    console.log(`[${spec.purpose}] creating isolated environment at ${venvDir} ...`);
-    runInstaller(systemPython(spec.purpose, spec.maxMinor), ['-m', 'venv', venvDir],
-      `Python could not create the environment for ${spec.purpose} at ${venvDir}.`);
-  }
-  if (!runs(python, importCheck(spec.imports, spec.check))) {
+  if (!venvReady(venvDir, spec.imports, spec.check)) {
+    if (fs.existsSync(venvDir) && !runs(python, ['-I', '-m', 'pip', '--version'])) {
+      console.warn(`[${spec.purpose}] ${venvDir} has no working interpreter or no pip; recreating it.`);
+      fs.rmSync(venvDir, { recursive: true, force: true });
+    }
+    if (!fs.existsSync(python)) {
+      console.log(`[${spec.purpose}] creating isolated environment at ${venvDir} ...`);
+      createEnvironment(venvDir, systemPython(spec.purpose, spec.maxMinor),
+        `Python could not create the environment for ${spec.purpose} at ${venvDir}.`);
+    }
     console.log(`[${spec.purpose}] installing ${spec.packages.join(', ')} ...`);
-    runInstaller(python, ['-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', ...spec.packages],
+    runInstaller(python, ['-I', '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', ...spec.packages],
       `The packages for ${spec.purpose} did not install.`);
-    if (!runs(python, importCheck(spec.imports, spec.check))) {
+    if (!venvReady(venvDir, spec.imports, spec.check)) {
       throw new Error(`[${spec.purpose}] ${spec.imports.join(', ')} still fails to import in ${venvDir}.`);
     }
   }

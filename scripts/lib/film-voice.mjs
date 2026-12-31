@@ -13,8 +13,10 @@ import ffmpegPath from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
 import { alignEnvironment, ensureAlignEnv } from './align-venv.mjs';
 import { formatSrt } from './captions.mjs';
+import { throughPartialSync } from './media-files.mjs';
 import { prepareNarration } from './narration-text.mjs';
 import { synthesize, voiceLabel } from './synthesize.mjs';
+import { splitWords } from './text-words.mjs';
 import { alignWords, readWordsFile } from './word-timings.mjs';
 
 const AUDIO = ['.wav', '.flac', '.mp3', '.m4a', '.aac', '.ogg'];
@@ -46,6 +48,16 @@ export function findVoice(folders, id) {
 }
 
 const wordsBeside = (file) => file.replace(/\.[^.]+$/, '.words.json');
+const soundOf = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+/** What is saved beside a recording, or null when it was saved for another one. Files that name no sound are taken as they are. */
+export function savedFor(file) {
+  const beside = wordsBeside(file);
+  if (!fs.existsSync(beside)) return null;
+  const saved = JSON.parse(fs.readFileSync(beside, 'utf8'));
+  return saved.sound && saved.sound !== soundOf(file) ? null : saved;
+}
+
 const fingerprint = (...parts) => crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 20);
 
 /**
@@ -87,19 +99,18 @@ export async function speakClip(definition, id, folder, baseDir) {
   const { text, spoken } = clipNarration(definition, baseDir);
   const file = path.join(folder, `${id}.wav`);
   const made = fingerprint(spoken, config);
-  const beside = wordsBeside(file);
-  if (fs.existsSync(file) && fs.existsSync(beside) && JSON.parse(fs.readFileSync(beside, 'utf8')).made === made) return { file, kept: true };
+  if (fs.existsSync(file) && savedFor(file)?.made === made) return { file, kept: true };
   fs.mkdirSync(folder, { recursive: true });
   const { engine, words } = await synthesize(spoken, file, config);
   const aligned = alignWords(text, words);
   const timed = aligned && config.sentencePauseMs ? spaceSentences(file, aligned, config.sentencePauseMs) : aligned;
-  fs.writeFileSync(beside, `${JSON.stringify({ version: 1, made, voice: `${engine}/${voiceLabel(engine, config)}`, words: timed ?? undefined }, null, 1)}\n`);
+  fs.writeFileSync(wordsBeside(file), `${JSON.stringify({ version: 1, made, sound: soundOf(file), voice: `${engine}/${voiceLabel(engine, config)}`, words: timed ?? undefined }, null, 1)}\n`);
   return { file, kept: false };
 }
 
 /** Word times of a recording from speech alignment, kept in `cacheDir` until the recording or the text changes. */
 function alignVoice(file, text, durationMs, cacheDir) {
-  const key = fingerprint(crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'), text);
+  const key = fingerprint(soundOf(file), text);
   const output = path.join(cacheDir, `${key}.srt`);
   const words = path.join(cacheDir, `${key}.words.json`);
   if (!fs.existsSync(words)) {
@@ -121,8 +132,8 @@ export function wordsInPart(file, text, fromMs, durationMs, cacheDir) {
 export function partOf(file, fromMs, durationMs, cacheDir) {
   const part = path.join(cacheDir, `${fingerprint(path.resolve(file), fs.statSync(file).mtimeMs, fromMs, durationMs)}.part.wav`);
   if (!fs.existsSync(part)) {
-    fs.mkdirSync(cacheDir, { recursive: true });
-    execFileSync(ffmpegPath, ['-loglevel', 'error', '-y', '-ss', String(fromMs / 1000), '-t', String(durationMs / 1000), '-i', file, '-vn', '-ac', '1', '-ar', '24000', part]);
+    throughPartialSync(part, (partial) => execFileSync(ffmpegPath, ['-loglevel', 'error', '-y', '-ss', String(fromMs / 1000), '-t', String(durationMs / 1000), '-i', file,
+      '-vn', '-ac', '1', '-ar', '24000', partial]));
   }
   return part;
 }
@@ -130,8 +141,8 @@ export function partOf(file, fromMs, durationMs, cacheDir) {
 /** Length and word times of a recording that says `text`. */
 export function readVoice(file, text, cacheDir) {
   const durationMs = mediaMs(file);
-  const said = String(text).split(/\s+/).filter(Boolean);
-  const saved = readWordsFile(wordsBeside(file));
+  const said = splitWords(text);
+  const saved = savedFor(file)?.words;
   const words = saved?.length ? saved : alignVoice(file, text, durationMs, cacheDir);
   // Times saved for an older text still help: the words both have in common keep theirs.
   const timed = words.length === said.length && words.every((word, index) => word.text === said[index]) ? words : alignWords(text, words);

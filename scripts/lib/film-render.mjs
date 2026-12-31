@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import ffmpegPath from 'ffmpeg-static';
 import { cardParts } from './cards.mjs';
+import { COLOR_ARGS } from './encoder.mjs';
 import { textLayers } from './film-cards.mjs';
 import { ease } from './film-motion.mjs';
 import { filmLayout, frameAt } from './film-schedule.mjs';
@@ -22,7 +23,6 @@ const LIB = path.dirname(fileURLToPath(import.meta.url));
 /** The modules the page loads; nothing else of this folder is served. */
 const MODULES = ['film-compositor.mjs', 'flight-scene.mjs', 'flight-icons.mjs', 'flight-motion.mjs', 'film-ease.mjs'];
 const SOCKET_KEY = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-export const COLOR_ARGS = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709'];
 const LOOK = { color: '#111a2e', edge: '#070b16', glow: { color: 'rgba(86, 120, 190, 0.22)', x: 0.5, y: 0.35, width: 0.7, height: 0.7 },
   net: null, parallax: 0.4, border: 0.09 };
 
@@ -134,7 +134,9 @@ export function cardFrames(layers, durationMs, size, fps, card = {}) {
 
 /** Opens the compositor for one frame size. `clip` and `card` write one file each; `close` ends the browser. */
 export async function openFilmRenderer(size) {
-  if (size.width % 4 || size.height % 2) throw new Error(`Film frames need a width divisible by 4 and an even height, not ${size.width}x${size.height}.`);
+  if (size.width % 2 || size.height % 2) throw new Error(`Film frames need an even width and height, not ${size.width}x${size.height}.`);
+  // Four points travel together, so a width such as 886 is drawn a little wider and cut to its size when it is written.
+  const drawn = { width: 4 * Math.ceil(size.width / 4), height: size.height };
   const token = crypto.randomBytes(12).toString('hex');
   let files = [];
   let onFrame = async () => {};
@@ -169,7 +171,7 @@ export async function openFilmRenderer(size) {
       const { openCompositor } = await import(source);
       window.compositor = await openCompositor({ size: frame, socketUrl });
       return window.compositor.renderer;
-    }, { source: `http://${address}/film-compositor.mjs`, socketUrl: `ws://${address}/frames`, frame: size });
+    }, { source: `http://${address}/film-compositor.mjs`, socketUrl: `ws://${address}/frames`, frame: drawn });
   } catch (error) {
     await close();
     throw error;
@@ -178,7 +180,8 @@ export async function openFilmRenderer(size) {
   /** Draw a job into `output`. Key frames at `cuts` let the file be cut there later without a new encode. */
   const write = async (job, output, { crf = 8, preset = 'veryfast', cuts = [] } = {}) => {
     const encoder = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p',
-      '-s', `${size.width}x${size.height}`, '-r', String(job.fps), ...COLOR_ARGS, '-i', '-', '-an', '-c:v', 'libx264', '-preset', preset,
+      '-s', `${drawn.width}x${drawn.height}`, '-r', String(job.fps), ...COLOR_ARGS, '-i', '-', '-an',
+      ...(drawn.width === size.width ? [] : ['-vf', `crop=${size.width}:${size.height}:0:0`]), '-c:v', 'libx264', '-preset', preset,
       '-crf', String(crf), '-bf', '0', '-g', String(job.fps), ...(cuts.length ? ['-force_key_frames', cutTimes(cuts, job.fps)] : []),
       ...COLOR_ARGS, output], { stdio: ['pipe', 'ignore', 'pipe'] });
     let trouble = '';
@@ -187,7 +190,7 @@ export async function openFilmRenderer(size) {
     encoder.stderr.on('data', (chunk) => { trouble += chunk; });
     encoder.stdin.on('error', (error) => { failure ??= error; });
     const closed = once(encoder, 'close');
-    const picture = new Uint32Array((size.width * size.height * 3) / 8);
+    const picture = new Uint32Array((drawn.width * drawn.height * 3) / 8);
     const expected = job.plan ? job.frames : job.frames.length;
     let arrived;
     const all = new Promise((resolve) => { arrived = resolve; });

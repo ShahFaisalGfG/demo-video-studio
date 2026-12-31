@@ -5,8 +5,9 @@ import ffmpegStatic from 'ffmpeg-static';
 import { fileURLToPath } from 'node:url';
 import { ensureOcrPython } from './lib/ocr-venv.mjs';
 
+/** Letters and digits of any script, so that a text in any language is compared and not dropped. */
 function normalized(value) {
-  return String(value).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return String(value).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 }
 
 function hashSimilarity(left, right) {
@@ -44,6 +45,8 @@ for (let index = 0; index < checks.length; index++) {
     const filters = check.crop
       ? ['-vf', `crop=${check.crop.width}:${check.crop.height}:${check.crop.x}:${check.crop.y}`]
       : [];
+    // FFmpeg ends without an error when the video has no frame there, and an old picture must not pass for it.
+    fs.rmSync(frame, { force: true });
     execFileSync(ffmpegStatic, ['-ss', timestamp.toFixed(3), '-i', videoPath, ...filters,
       '-frames:v', '1', '-y', frame], { stdio: 'ignore' });
     if (!fs.existsSync(frame)) throw new Error(`No frame exists at ${timestamp.toFixed(3)}s for ${check.name ?? index + 1}.`);
@@ -52,6 +55,8 @@ for (let index = 0; index < checks.length; index++) {
       ? check.expectedText
       : check.expectedText ? [check.expectedText] : [];
     const searchable = normalized(observed.text);
+    const wordless = expectedText.find((term) => !normalized(term));
+    if (wordless !== undefined) throw new Error(`Check ${check.name ?? index + 1} expects ${JSON.stringify(wordless)}, which has no letter or digit to look for.`);
     const missingText = expectedText.filter((term) => !searchable.includes(normalized(term)));
     let referenceSimilarity = null;
     if (check.referenceImage) {

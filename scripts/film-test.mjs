@@ -4,6 +4,7 @@
 // with a short voice and once with one that is longer than its clip.
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -17,17 +18,19 @@ import { browsersDir, demoVideoHome } from './lib/npm-env.mjs';
 process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH ?? browsersDir(demoVideoHome());
 const { FILM_FPS, MAX_POINTER_STEP, cameraBetween, ease, followView, pointerPath, scrollPlan, typingTimes, viewOn } = await import('./lib/film-motion.mjs');
 const { seededRandom } = await import('./lib/human-cursor.mjs');
-const { captureTake, forbiddenWords, readTake, takeFingerprint } = await import('./lib/film-capture.mjs');
-const { frameAt, scheduleTake } = await import('./lib/film-schedule.mjs');
+const { captureScale, captureTake, forbiddenWords, readTake, takeFingerprint, takeMatches } = await import('./lib/film-capture.mjs');
+const { frameAt, phraseTime, scheduleTake } = await import('./lib/film-schedule.mjs');
 const { applyWords, openFilmRenderer } = await import('./lib/film-render.mjs');
 const { checkFlight, planCard, planFlight, readFlight, writeWind } = await import('./lib/film-flight.mjs');
 const { ICONS } = await import('./lib/flight-icons.mjs');
 const { cameraAt: flightCamera, crossesNames, eyeOf, linePieces, meetingLines, onPicture, placeLights } = await import('./lib/flight-motion.mjs');
+const { splitWords } = await import('./lib/text-words.mjs');
 const { sentenceCaptions } = await import('./lib/word-timings.mjs');
 const { changedWords } = await import('./lib/film-compositor.mjs');
 const { TREMBLE_LIMIT, checkClip, checkTimeline, measureTremble } = await import('./lib/film-check.mjs');
-const { buildVideo, readTable } = await import('./lib/film-assemble.mjs');
-const { mediaMs, spaceSentences } = await import('./lib/film-voice.mjs');
+const { buildVideo, mixSound, readTable, sceneDefinition } = await import('./lib/film-assemble.mjs');
+const { mediaMs, savedFor, spaceSentences } = await import('./lib/film-voice.mjs');
+const { withLock } = await import('./lib/media-files.mjs');
 const { definitionHash, readDefinition } = await import('./lib/presets.mjs');
 
 const SIZE = { width: 640, height: 360 };
@@ -51,6 +54,17 @@ const FRAME_PAGE = `<!doctype html><style>body{margin:0;height:2600px;background
   <div id="panel" hidden><iframe title="Preview" sandbox="" srcdoc="<p id=hello style='margin:400px 20px 200px'>Hello Sam</p>"></iframe></div><h2 id="rows">Rows</h2>
   <script>const opened = Date.now(); const age = document.getElementById('age');
   setInterval(() => { const text = Date.now() - opened < 60000 ? 'Live' : 'Old'; if (age.textContent !== text) age.textContent = text; }, 50);</script>`;
+
+/** A page whose targets are hard to reach: in a frame and in a component below the window, in a table read from the right, and in a date field. */
+const DEEP_PAGE = `<!doctype html><style>body{margin:0;height:3400px;background:#101a2e;color:#dfe8f6;font:15px Arial}body>*{position:absolute;left:40px}
+  iframe{top:1500px;width:300px;height:160px;border:0;background:#fff}</style><input id="day" type="date" style="top:40px"><p id="said" style="top:80px"></p>
+  <p id="letters" style="top:120px"><b>S</b><span>ec</span><i>ret</i></p>
+  <div id="sheet" dir="rtl" style="top:200px;width:300px;overflow-x:auto"><div style="width:1200px">Sheet</div></div>
+  <iframe srcdoc="<body style='margin:0;height:900px'><button id=go style='position:absolute;top:600px;left:20px' onclick='document.body.append(&quot;Went&quot;);this.textContent=&quot;Done&quot;'>Go</button><p style='position:absolute;top:700px'>Hidden word</p>"></iframe>
+  <div id="host" style="top:2600px"></div><p style="top:900px">Passing</p><script>
+  document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<div style="height:90px;overflow:auto"><div style="height:600px"></div><button id="deep" onclick="this.textContent = 1">Deep</button></div>';
+  let turn = 0; window.blink = () => { const said = document.getElementById('said'); setTimeout(() => { said.textContent = 'Blinked'; }, 250); setTimeout(() => { said.textContent = ''; }, 700); };
+  document.getElementById('day').addEventListener('change', window.blink);</script>`;
 
 /** Two lights with their steps, an opening, and a close; every word is timed at 300 ms. */
 const FLIGHT = { colors: { line: '#e9b44c' }, lights: [
@@ -163,7 +177,7 @@ async function checkTake(definition, root) {
 
 /** Colour of a plate at a place of the page, as red, green, and blue. */
 function plateColor(take, plate, { x, y }) {
-  return [...execFileSync(ffmpegPath, ['-loglevel', 'error', '-i', path.join(take.directory, take.plates[plate]), '-vf',
+  return [...execFileSync(ffmpegPath, ['-loglevel', 'error', '-f', 'image2', '-pattern_type', 'none', '-i', path.join(take.directory, take.plates[plate]), '-vf',
     `crop=2:2:${Math.round(x * take.scale)}:${Math.round(y * take.scale)},scale=1:1`, '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'])];
 }
 
@@ -210,6 +224,118 @@ async function checkPrepared(url, root) {
   assert.notEqual(takeFingerprint({ ...definition, evidence: [] }), take.fingerprint, 'other evidence needs a new take');
   const wrong = { ...definition, evidence: [{ name: 'greeting', selector: 'iframe >>> #hello', text: 'Alex' }] };
   await assert.rejects(captureTake(wrong, directory), /evidence "greeting": reads "Hello Sam"/);
+}
+
+/** Targets that a scroll of the page alone does not reach, fields that take no typing, and words that show only for a moment. */
+async function checkDeep(url, root) {
+  const base = { motion: 'film', url, viewport: { width: 800, height: 450 }, outputSize: SIZE, film: { captureScale: 1 } };
+  const directory = path.join(root, 'captures', 'deep');
+  const film = (steps, settings = {}) => captureTake({ ...base, film: { ...base.film, ...settings }, steps }, directory);
+  const inside = ({ box }) => box.y > 0 && box.y + box.height < 450;
+  const reached = await film([{ action: 'fill', selector: '#day', text: '2027-01-31' }, { action: 'assert', kind: 'value', selector: '#day', value: '2027-01-31' },
+    { action: 'click', selector: 'iframe >>> #go', readySelector: 'iframe >>> text=Went' }, { action: 'click', selector: '#deep' },
+    { action: 'assert', kind: 'text', selector: '#deep', text: '1' }]);
+  assert.ok(reached.steps.every(inside), 'every target is in the picture when it is clicked');
+  const aside = await film([{ action: 'scroll', selector: '#sheet', x: -300 }]);
+  assert.equal(aside.steps[0].scroll.distance, 300, 'a table that reads from right to left scrolls');
+  await assert.rejects(film([{ action: 'type', selector: '#day', text: '2027' }]), /date field takes no typed text/);
+  await assert.rejects(film([{ action: 'click', selector: '#deep', reveal: false }]), /outside the picture/);
+  await assert.rejects(film([], { forbid: ['Secret'] }), /"Secret" in "Secret"/, 'a word made of several elements');
+  await film([], { forbid: ['Hidden word', 'Passing', 'Blinked'] });
+  await assert.rejects(film([{ action: 'scroll', y: 1450 }], { forbid: ['Passing'] }), /must not be seen/, 'a word that passes in a scroll');
+  await assert.rejects(film([{ action: 'click', selector: 'iframe >>> #go' }], { forbid: ['Done'] }), /must not be seen/, 'a word in a frame');
+  await assert.rejects(film([{ action: 'fill', selector: '#day', text: '2027-01-31', settleMs: 1 }, { action: 'wait', live: true, ms: 1500 }], { forbid: ['Blinked'], quietMs: 0 }),
+    /must not be seen/, 'a word that shows for a moment');
+}
+
+/** A take never replaces other files, and it is filmed again when anything that decides about its pictures changes. */
+async function checkFolders(take, definition, root) {
+  const other = path.join(root, 'captures', 'other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'notes.txt'), 'mine');
+  await assert.rejects(captureTake(definition, other), /belong to no take/);
+  assert.equal(fs.readFileSync(path.join(other, 'notes.txt'), 'utf8'), 'mine');
+  assert.ok(takeMatches(take, definition));
+  for (const film of [{ forbid: ['Another'] }, { loading: ['.busy'] }, { captureScale: 2 }]) {
+    assert.ok(!takeMatches(take, { ...definition, film: { ...definition.film, ...film } }), `${Object.keys(film)} needs a new take`);
+  }
+  assert.ok(takeMatches({ ...take, details: undefined }, { ...definition, film: { ...definition.film, forbid: ['Another'] } }), 'a take of an earlier version stays good');
+  const { captureScale: _, ...film } = definition.film;
+  const plain = { ...definition, film };
+  const scaled = (size) => captureScale({ ...plain, film: { ...film, ...size } }, definition.viewport);
+  assert.equal(scaled({ size: { width: 1280, height: 720 }, fullSize: { width: 2560, height: 1440 } }), scaled({ size: { width: 2560, height: 1440 } }), 'a draft is filmed as sharp as its video needs');
+
+  const lock = path.join(root, 'work.lock');
+  await withLock(lock, 'this', () => assert.rejects(withLock(lock, 'this', () => {}), /Another run/));
+  fs.writeFileSync(lock, '999999999');
+  assert.equal(await withLock(lock, 'this', () => 'done'), 'done', 'the lock of a stopped run is taken over');
+  assert.ok(!fs.existsSync(lock));
+}
+
+/** Tables with names, numbers, and timings that must not pass, or must count. */
+function checkTable(root) {
+  const recording = path.join(root, 'table.recording.json');
+  fs.writeFileSync(recording, JSON.stringify({ motion: 'film', url: 'http://127.0.0.1', film: { timing: { holdMs: 70 } }, steps: [] }));
+  const read = (table) => {
+    fs.writeFileSync(path.join(root, 'odd.film.json'), JSON.stringify({ scenes: [{ id: 'one', recording: 'table.recording.json' }], ...table }));
+    return readTable(path.join(root, 'odd.film.json'));
+  };
+  for (const id of ['..', 'a.', 'a/b']) assert.throws(() => read({ scenes: [{ id, card: {} }] }), /scene name/);
+  assert.throws(() => read({ scenes: [{ id: 'Intro', card: {} }, { id: 'intro', card: {} }] }), /Two scenes/);
+  assert.throws(() => read({ audio: { lufs: '-14,volume=2' } }), /number from -70 to -5 for "audio\.lufs"/);
+  assert.throws(() => read({ fps: '60' }), /"fps"/);
+  assert.throws(() => read({ size: { width: 641, height: 360 } }), /even number/);
+  const table = read({ film: { timing: { holdMs: 900, restMs: 40 } } });
+  const { timing } = sceneDefinition(table, table.scenes[0]).film;
+  assert.deepEqual([timing.holdMs, timing.restMs], [70, 40], 'timing in the table counts where the definition says nothing');
+}
+
+/** Lines without a picture of their own, scripts without spaces, and spotlights that follow each other. */
+function checkPlans() {
+  const take = (steps) => ({ viewport: { width: 800, height: 450 }, steps });
+  const box = (y) => ({ x: 40, y, width: 200, height: 40 });
+  const plan = (steps, entries, options) => scheduleTake(take(entries), { outputSize: SIZE, film: {}, steps }, options);
+  const parts = ['First line.', 'Second line.', 'Third line.'].map((text) => ({ words: timed(text), durationMs: 700 }));
+  const spoken = plan([{ action: 'wait', narration: 'First line.' }, { action: 'assert', narration: 'Second line.' }, { action: 'wait', narration: 'Third line.' }],
+    [{ place: [0], action: 'wait', after: 0 }, { place: [2], action: 'wait', after: 0 }], { voice: { parts } });
+  assert.deepEqual(spoken.voice.map(({ part }) => part), [0, 1, 2], 'a check with a line is spoken in its place');
+  assert.ok(spoken.voice.every(({ at }, index, all) => !index || at >= all[index - 1].at + 700));
+
+  const chinese = splitWords('打开设置页面，然后点击保存按钮。').map((text, index) => ({ text, start: index * 0.3, end: index * 0.3 + 0.25 }));
+  assert.ok(chinese.length > 4);
+  assert.equal(phraseTime('保存按钮', chinese), chinese.find(({ text }) => text.startsWith('保存')).start * 1000, 'a phrase is found in a script without spaces');
+  assert.equal(phraseTime('हिन्दी', [{ text: 'यह', start: 0 }, { text: 'हिन्दी।', start: 1 }]), 1000);
+
+  const spots = (...more) => plan([{ action: 'spotlight', selector: '#a', narration: 'Look at this.' }, { action: 'spotlight', selector: '#b', narration: 'And at that.', ...more[0] }],
+    [{ place: [0], action: 'spotlight', box: box(40), after: 0 }, { place: [1], action: 'spotlight', box: box(240), after: more[1] ?? 0, scroll: more[2] }],
+    { voice: { words: timed('Look at this. And at that.'), durationMs: 2000 } });
+  const two = spots();
+  const dims = Array.from({ length: two.frames }, (_, index) => frameAt(two, index).spotlight);
+  const lit = [dims.findIndex(Boolean), dims.findLastIndex(Boolean)];
+  assert.ok(dims.slice(lit[0] + 30, lit[1] - 30).every((spot) => Math.abs(spot.dim - 0.55) < 1e-6), 'the page stays dark from one spotlight to the next');
+  assert.ok(dims.some((spot) => spot && spot.y > 60 && spot.y < 220), 'the spotlight moves on to the next place');
+  assert.throws(() => spots({ until: 'nowhere' }), /end of the spotlight "nowhere" is not in its narration/);
+  const scrolled = spots({}, 3, { ms: 500, distance: 300, plates: [1, 2, 3] });
+  assert.deepEqual(scrolled.plates.map(({ plate }) => plate), [0, 1, 2, 3], 'the scroll to a spotlight without a camera is in the clip');
+  const { at } = scrolled.scrolls[0];
+  assert.ok(scrolled.spotlights[0].until <= Math.max(at, scrolled.spotlights[0].at + 1000) + 1 && !scrolled.spotlights[1].from, 'a spotlight is gone when the page scrolls');
+}
+
+/** Silence, many sounds, and word times that belong to another recording. */
+async function checkSounds(root) {
+  const tone = (name, source) => { const file = path.join(root, name); execFileSync(ffmpegPath, ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', source, file]); return file; };
+  const silent = tone('silent.wav', 'anullsrc=r=48000:cl=mono:d=1');
+  const click = tone('click.wav', 'sine=frequency=700:duration=0.1');
+  const track = (file, atMs) => ({ file, atMs, fromMs: 0, durationMs: mediaMs(file), fadeIn: 0.01, fadeOut: 0.01, gainDb: 0 });
+  const mix = (name, tracks) => mixSound({ audio: {} }, { frames: 60 * 20, fps: 60, scenes: [{ start: 0, tracks }] }, path.join(root, name));
+  assert.ok(Math.abs(mediaMs(await mix('quiet.wav', [track(silent, 0)])) - 20_000) < 5, 'a video whose only sound is silent is built');
+  assert.ok(Math.abs(mediaMs(await mix('many.wav', Array.from({ length: 130 }, (_, index) => track(click, index * 140)))) - 20_000) < 5, 'many sounds fit into one command');
+  const words = path.join(root, 'click.words.json');
+  const sound = crypto.createHash('sha256').update(fs.readFileSync(click)).digest('hex');
+  fs.writeFileSync(words, JSON.stringify({ sound, words: timed('One.') }));
+  assert.equal(savedFor(click).words.length, 1);
+  tone('click.wav', 'sine=frequency=300:duration=0.2');
+  assert.equal(savedFor(click), null, 'word times are not used for a recording that took the place of another');
 }
 
 function checkSchedule(take, definition) {
@@ -278,6 +404,18 @@ async function checkDrawing(take, definition, root) {
   execFileSync(ffmpegPath, ['-loglevel', 'error', '-y', '-i', file, '-vf', `select='eq(n,0)',zoompan=z='${zoom}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2'`
     + `:d=${timeline.frames}:s=${SIZE.width}x${SIZE.height}:fps=60`, '-frames:v', String(timeline.frames), '-c:v', 'libx264', '-crf', '8', rounded]);
   assert.ok(await measureTremble(rounded, timeline) > TREMBLE_LIMIT, 'the check finds a tool that rounds to whole pixels');
+
+  // An App Store preview is 886 points wide, which four does not divide.
+  const narrow = await openFilmRenderer({ width: 322, height: 180 });
+  const folder = path.join(root, 'narrow');
+  const card = path.join(folder, 'narrow.mkv');
+  fs.mkdirSync(folder);
+  try {
+    await narrow.card({ title: 'Orders' }, {}, { durationMs: 200, fps: 60, folder, name: 'narrow' }, card);
+  } finally {
+    await narrow.close();
+  }
+  assert.equal(execFileSync(ffprobeStatic.path, ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', card], { encoding: 'utf8' }).trim(), '322,180');
 }
 
 /** A tall video keeps its headline and its stage still while the camera moves inside the window. */
@@ -356,6 +494,19 @@ async function checkBuild(definition, root) {
   fs.writeFileSync(filmed, `${JSON.stringify({ ...kept, pictures: 'of another day' }, null, 1)}\n`);
   assert.deepEqual(await drawn(), [false, false, true], 'other pictures of the same steps are drawn again');
   assert.equal(Number(streams(final.output)[0].nb_read_packets), final.frames);
+
+  // A fault that the motion check found is told in every build, not only in the one that drew the clip.
+  const checked = final.scenes[2].file.replace('.mkv', '.check.json');
+  assert.ok(!fs.existsSync(checked), 'the check of a replaced drawing is gone with it');
+  const now = (await finished()).scenes[2];
+  assert.deepEqual(now.problems, []);
+  fs.writeFileSync(now.file.replace('.mkv', '.check.json'), JSON.stringify({ problems: ['the picture jumps'], numbers: {} }));
+  assert.deepEqual((await finished()).scenes[2].problems, ['the picture jumps']);
+
+  // A draft uses the take of the full size, and drawing one does not throw away the other.
+  const half = await buildVideo(readTable(table, { draft: true }), { log });
+  assert.equal(half.scenes[2].recorded, false);
+  assert.ok(fs.existsSync(now.file) && fs.existsSync(half.scenes[2].file));
 }
 
 /** A flight through two lights: steps on their words, an even camera, readable steps, and moving icons. */
@@ -384,6 +535,14 @@ async function checkFlightScene(root) {
       assert.ok(at.x > 30 && at.x < SIZE.width - 30 && at.y > 30 && at.y < SIZE.height - 60, 'the light and its steps are in the picture');
     }
   });
+  for (const size of [{ width: 360, height: 640 }, { width: 360, height: 360 }]) {
+    for (const stop of plan.stops) {
+      const eye = eyeOf(flightCamera(plan, places, stop.lands.at(-1)));
+      const seen = [places[stop.light].light, ...places[stop.light].stations].map((station) => onPicture(eye, station, size));
+      assert.ok(seen.every(({ x, y }) => x > 15 && x < size.width - 15 && y > 15 && y < size.height - 15), 'tall and square videos show the light and all its steps');
+    }
+  }
+  assert.throws(() => { fs.writeFileSync(file, JSON.stringify({ ...FLIGHT, parts: [{ ...FLIGHT.parts[1], id: '../P2' }] })); readFlight(file); }, /part name/);
   assert.ok(linePieces(plan, places).every((piece) => piece.points.flat().every(Number.isFinite)));
   const ring = placeLights(Array.from({ length: 5 }, () => ({ steps: ['One', 'Two', 'Three'] })));
   const round = { stops: ring.map((_, light) => ({ light, open: 0, lands: [500, 1000, 1500], flight: { at: 0, ms: 1000 } })) };
@@ -437,8 +596,8 @@ function checkSentences() {
 
 /** Run every film test in a folder of its own. */
 export async function testFilm() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-video-film-test-'));
-  const server = http.createServer((request, response) => { response.writeHead(200, { 'Content-Type': 'text/html' }); response.end({ '/long': LONG_PAGE, '/frame': FRAME_PAGE }[request.url] ?? PAGE); });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'demo video film test 5%d-'));
+  const server = http.createServer((request, response) => { response.writeHead(200, { 'Content-Type': 'text/html' }); response.end({ '/long': LONG_PAGE, '/frame': FRAME_PAGE, '/deep': DEEP_PAGE }[request.url] ?? PAGE); });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   try {
     checkMovement();
@@ -446,9 +605,14 @@ export async function testFilm() {
     checkShared(root);
     checkPauses(root);
     checkSentences();
+    checkTable(root);
+    checkPlans();
+    await checkSounds(root);
     const definition = definitionFor(`http://127.0.0.1:${server.address().port}`);
     const take = await checkTake(definition, root);
+    await checkFolders(take, definition, root);
     checkSchedule(take, definition);
+    await checkDeep(`${definition.url}/deep`, root);
     await checkWindow(`${definition.url}/long`, root);
     await checkPrepared(`${definition.url}/frame`, root);
     await checkDrawing(take, definition, root);

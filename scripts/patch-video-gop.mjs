@@ -1,24 +1,32 @@
+// Puts pictures over parts of a finished video and re-encodes only the groups of pictures they touch. The video is cut at
+// key frames without a new encode, the touched parts are drawn again, and the original sound is copied whole, so it can
+// neither shift nor lose its end.
+
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import ffmpegStatic from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
-import { selectEncoder } from './lib/encoder.mjs';
+import { TO_BT709, colorArgs, frameRate, selectEncoder } from './lib/encoder.mjs';
+import { concatList, refuseOverwrite, throughPartial } from './lib/media-files.mjs';
 
 function probe(args) {
   return execFileSync(ffprobeStatic.path, ['-v', 'error', ...args], { encoding: 'utf8' }).trim();
 }
 
-function duration(file) {
-  return Number(probe(['-show_entries', 'format=duration', '-of', 'csv=p=0', file]));
+const videoField = (file, field) => probe(['-select_streams', 'v:0', '-show_entries', `stream=${field}`, '-of', 'csv=p=0', file]);
+
+function countFrames(file) {
+  return Number(probe(['-select_streams', 'v:0', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', file]));
 }
 
-function keyframes(file, total) {
-  const output = probe(['-select_streams', 'v:0', '-skip_frame', 'nokey', '-show_frames',
-    '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'csv=p=0', file]);
-  const values = output.split(/\r?\n/).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
-  return [...new Set([0, ...values, total])];
+/** Times of the key frames, counted from the first picture. */
+function keyframes(file) {
+  const values = probe(['-select_streams', 'v:0', '-skip_frame', 'nokey', '-show_frames',
+    '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'csv=p=0', file])
+    .split(/\r?\n/).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+  return [...new Set(values.map((value) => value - values[0]))];
 }
 
 function windowsFor(patches, keys, total) {
@@ -45,34 +53,27 @@ function windowsFor(patches, keys, total) {
   return merged;
 }
 
-function copySegment(input, start, end, output) {
-  execFileSync(ffmpegStatic, ['-ss', start.toFixed(6), '-i', input, '-t', (end - start).toFixed(6),
-    '-map', '0:v:0', '-map', '0:a?', '-c', 'copy', '-avoid_negative_ts', 'make_zero',
-    '-reset_timestamps', '1', '-movflags', '+faststart', '-y', output], { stdio: 'ignore' });
+/** Cut the pictures of a video at key frames without a new encode. Returns one file per part, in order. */
+function splitVideo(input, cuts, fps, folder) {
+  // A quarter frame early: "the first key frame from here on" is then always the right one.
+  const times = cuts.map((cut) => (cut - 0.25 / fps).toFixed(6)).join(',');
+  execFileSync(ffmpegStatic, ['-hide_banner', '-loglevel', 'error', '-i', input, '-map', '0:v:0', '-c', 'copy', '-f', 'segment',
+    ...(times ? ['-segment_times', times] : ['-segment_time', '1000000']), '-reset_timestamps', '1', '-segment_format', 'mp4', path.join(folder, 'part-%04d.mp4')]);
+  return fs.readdirSync(folder).filter((name) => name.startsWith('part-')).sort().map((name) => path.join(folder, name));
 }
 
-function patchSegment(input, window, output, encoder) {
-  const args = ['-ss', window.start.toFixed(6), '-i', input];
-  for (const patch of window.patches) args.push('-loop', '1', '-i', path.resolve(patch.image));
-  const filters = [];
-  let current = '[0:v]';
+function patchPart(part, window, output, encoder, colors, rate) {
+  const inputs = window.patches.flatMap((patch) => ['-i', path.resolve(patch.image)]);
+  const filters = [`[0:v]setpts=PTS-STARTPTS,fps=${rate}[v0]`];
   window.patches.forEach((patch, index) => {
-    const imageLabel = `img${index}`;
-    const outputLabel = `v${index}`;
-    const scale = patch.width || patch.height
-      ? `scale=${patch.width ?? -1}:${patch.height ?? -1}`
-      : 'null';
-    filters.push(`[${index + 1}:v]${scale}[${imageLabel}]`);
-    const localStart = Math.max(0, Number(patch.start) - window.start);
-    const localEnd = Math.min(window.end - window.start, Number(patch.end) - window.start);
-    filters.push(`${current}[${imageLabel}]overlay=${patch.x ?? 0}:${patch.y ?? 0}:` +
-      `enable='between(t,${localStart.toFixed(6)},${localEnd.toFixed(6)})'[${outputLabel}]`);
-    current = `[${outputLabel}]`;
+    const size = patch.width || patch.height ? `${patch.width ?? -1}:${patch.height ?? -1}:` : '';
+    filters.push(`[${index + 1}:v]scale=${size}${colors.length ? TO_BT709 : 'flags=bicubic'},format=yuva444p[img${index}]`);
+    const from = Math.max(0, Number(patch.start) - window.start).toFixed(6);
+    const to = Math.min(window.end - window.start, Number(patch.end) - window.start).toFixed(6);
+    filters.push(`[v${index}][img${index}]overlay=${patch.x ?? 0}:${patch.y ?? 0}:enable='gte(t,${from})*lt(t,${to})'[v${index + 1}]`);
   });
-  args.push('-t', (window.end - window.start).toFixed(6), '-filter_complex', filters.join(';'),
-    '-map', current, '-map', '0:a?', ...encoder.args, '-pix_fmt', 'yuv420p', '-c:a', 'copy',
-    '-reset_timestamps', '1', '-movflags', '+faststart', '-y', output);
-  execFileSync(ffmpegStatic, args, { stdio: 'ignore' });
+  execFileSync(ffmpegStatic, ['-hide_banner', '-loglevel', 'error', '-i', part, ...inputs, '-filter_complex', filters.join(';'),
+    '-map', `[v${window.patches.length}]`, '-an', ...encoder.args, '-pix_fmt', 'yuv420p', ...colors, '-y', output]);
 }
 
 const [input, patchesPath, output, encoderPreference = 'auto'] = process.argv.slice(2);
@@ -80,48 +81,44 @@ if (!input || !patchesPath || !output) {
   console.error('Usage: node patch-video-gop.mjs <input.mp4> <patches.json> <output.mp4> [encoder]');
   process.exit(1);
 }
-const codec = probe(['-select_streams', 'v:0', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', input]);
+const codec = videoField(input, 'codec_name');
 if (codec !== 'h264') throw new Error(`GOP patching requires H.264 input; received ${codec}.`);
 const patches = JSON.parse(fs.readFileSync(patchesPath, 'utf8'));
 if (!Array.isArray(patches) || patches.length === 0) throw new Error('Patches must be a non-empty array.');
-const total = duration(input);
-const keys = keyframes(input, total);
-const windows = windowsFor(patches, keys, total);
+refuseOverwrite(output, [input, ...patches.map((patch) => patch.image)]);
+const rate = frameRate(input);
+const [numerator, denominator = 1] = rate.split('/').map(Number);
+const total = Number(videoField(input, 'duration')) || Number(probe(['-show_entries', 'format=duration', '-of', 'csv=p=0', input]));
+const windows = windowsFor(patches, keyframes(input), total);
 const encoder = selectEncoder(encoderPreference);
+const colors = colorArgs(input);
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-video-gop-'));
-const segments = [];
 
 try {
-  let cursor = 0;
-  let part = 0;
-  for (const window of windows) {
-    if (window.start > cursor + 0.001) {
-      const outputPart = path.join(scratch, `${String(part++).padStart(3, '0')}-copy.mp4`);
-      copySegment(input, cursor, window.start, outputPart);
-      segments.push(outputPart);
-    }
-    const outputPart = path.join(scratch, `${String(part++).padStart(3, '0')}-patch.mp4`);
-    patchSegment(input, window, outputPart, encoder);
-    segments.push(outputPart);
-    cursor = window.end;
-  }
-  if (cursor < total - 0.001) {
-    const outputPart = path.join(scratch, `${String(part++).padStart(3, '0')}-copy.mp4`);
-    copySegment(input, cursor, total, outputPart);
-    segments.push(outputPart);
-  }
-  const concatPath = path.join(scratch, 'segments.txt');
-  fs.writeFileSync(concatPath, segments.map((file) => `file '${file.replaceAll("'", "'\\''")}'`).join('\n'));
-  execFileSync(ffmpegStatic, ['-f', 'concat', '-safe', '0', '-i', concatPath, '-c', 'copy',
-    '-t', total.toFixed(6), '-movflags', '+faststart', '-y', output], { stdio: 'ignore' });
+  const bounds = [...new Set([0, ...windows.flatMap((window) => [window.start, window.end]), total])].sort((a, b) => a - b);
+  const parts = splitVideo(input, bounds.slice(1, -1), numerator / denominator, scratch);
+  if (parts.length !== bounds.length - 1) throw new Error(`The video was cut into ${parts.length} parts instead of ${bounds.length - 1}.`);
+  const finished = parts.map((part, index) => {
+    const window = windows.find(({ start }) => start === bounds[index]);
+    if (!window) return part;
+    const patched = path.join(scratch, `patched-${index}.mp4`);
+    patchPart(part, window, patched, encoder, colors, rate);
+    return patched;
+  });
+  const list = path.join(scratch, 'parts.txt');
+  fs.writeFileSync(list, concatList(finished, bounds.slice(1).map((bound, index) => bound - bounds[index])));
+  await throughPartial(output, (partial) => {
+    execFileSync(ffmpegStatic, ['-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-i', input,
+      '-map', '0:v:0', '-map', '1:a?', '-map_metadata', '1', '-map_chapters', '1', '-c', 'copy', '-movflags', '+faststart', '-y', partial]);
+    const [made, expected] = [countFrames(partial), countFrames(input)];
+    if (made !== expected) throw new Error(`The patched video has ${made} frames instead of ${expected}.`);
+    const drift = Math.abs(Number(videoField(partial, 'duration')) - total);
+    if (drift > 0.1) throw new Error(`Patched duration drifted by ${drift.toFixed(3)}s.`);
+  });
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
 
-const outputDuration = duration(output);
-if (Math.abs(outputDuration - total) > 0.35) {
-  throw new Error(`Patched duration drifted by ${Math.abs(outputDuration - total).toFixed(3)}s.`);
-}
 const reencodedSeconds = windows.reduce((sum, window) => sum + window.end - window.start, 0);
-console.log(`[gop-patch] ${patches.length} overlay(s), ${windows.length} GOP window(s), ` +
-  `${reencodedSeconds.toFixed(2)}s re-encoded with ${encoder.name}, ${(total - reencodedSeconds).toFixed(2)}s stream-copied.`);
+console.log(`[gop-patch] ${patches.length} overlay(s), ${windows.length} GOP window(s), `
+  + `${reencodedSeconds.toFixed(2)}s re-encoded with ${encoder.name}, ${(total - reencodedSeconds).toFixed(2)}s stream-copied.`);

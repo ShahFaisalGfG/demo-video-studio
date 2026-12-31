@@ -14,13 +14,15 @@ import ffmpegPath from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
 import { ensureAuthState } from './auth-refresh.mjs';
 import { formatSrt } from './captions.mjs';
-import { captureTake, isFilm, readTake, takeFingerprint } from './film-capture.mjs';
+import { COLOR_ARGS } from './encoder.mjs';
+import { captureTake, isFilm, readTake, takeMatches } from './film-capture.mjs';
 import { checkClip, checkTimeline } from './film-check.mjs';
 import { FILM_FPS } from './film-motion.mjs';
 import { MEET_TAIL_MS, checkFlight, partDefinition, planCard, planFlight, readFlight, writeWind } from './film-flight.mjs';
-import { COLOR_ARGS, cutTimes, openFilmRenderer } from './film-render.mjs';
+import { cutTimes, openFilmRenderer } from './film-render.mjs';
 import { frameAt, scheduleTake } from './film-schedule.mjs';
 import { clipNarration, findVoice, mediaMs, readVoice, wordsInPart } from './film-voice.mjs';
+import { checkName, concatList, partialPath, withLock } from './media-files.mjs';
 import { readDefinition } from './presets.mjs';
 import { groupCaptions, readWordsFile, sentenceCaptions, writeChapters, writeWords } from './word-timings.mjs';
 
@@ -30,6 +32,7 @@ const DRAWING = ['film-compositor.mjs', 'film-render.mjs', 'film-cards.mjs', 'ca
 const FLYING = ['film-ease.mjs', 'flight-scene.mjs', 'flight-icons.mjs', 'flight-motion.mjs'];
 const KEPT = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '8', '-bf', '0', '-pix_fmt', 'yuv420p', ...COLOR_ARGS];
 const STILLS = ['.png', '.jpg', '.jpeg', '.webp'];
+const SOUNDS_AT_ONCE = 40;
 const DRAFT = { fps: 30, quality: { crf: 24, preset: 'veryfast' } };
 
 const digest = (...parts) => {
@@ -40,6 +43,12 @@ const digest = (...parts) => {
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const merged = (base, own) => ({ ...base, ...Object.fromEntries(Object.entries(own ?? {})
   .map(([key, value]) => [key, isObject(value) && isObject(base?.[key]) ? merged(base[key], value) : value])) });
+
+/** A number of the build table that reaches FFmpeg, checked so that it cannot be anything else. */
+function checkNumber(name, value, low, high) {
+  if (typeof value !== 'number' || !(value >= low && value <= high)) throw new Error(`The build table needs a number from ${low} to ${high} for "${name}", not ${JSON.stringify(value)}.`);
+  return value;
+}
 
 /** Read a build table; every path in it is relative to the table's own folder. */
 export function readTable(file, options = {}) {
@@ -52,15 +61,21 @@ export function readTable(file, options = {}) {
     const kinds = ['recording', 'card', 'video', 'flight'].filter((kind) => scene[kind]);
     if (kinds.length !== 1) throw new Error(`Scene ${index + 1} needs one of "recording", "card", "video", or "flight".`);
     const id = scene.id ?? (scene.recording ? path.basename(scene.recording).replace(/\.recording\.json$/, '') : `${kinds[0]}-${index + 1}`);
-    if (!/^[\w.-]+$/.test(id)) throw new Error(`The scene name "${id}" may hold letters, digits, dots, dashes, and underscores.`);
-    if (seen.has(id)) throw new Error(`Two scenes are named "${id}".`);
-    seen.add(id);
+    // Its take, voice, and drawings are files of that name, and Windows and macOS do not tell "Intro" from "intro".
+    if (seen.has(checkName(id, 'scene').toLowerCase())) throw new Error(`Two scenes are named "${id}".`);
+    seen.add(id.toLowerCase());
     return { ...scene, id, kind: kinds[0] };
   });
   if (!scenes.length) throw new Error('The build table has no scenes.');
   const draft = options.draft === true;
   const even = (value) => 4 * Math.round(value / 8);
-  return { ...table, base, at, scenes, draft,
+  for (const side of ['width', 'height']) {
+    if (checkNumber(`size.${side}`, size[side], 16, 7680) % 2) throw new Error(`The build table needs an even number for "size.${side}", not ${size[side]}.`);
+  }
+  checkNumber('fps', table.fps ?? FILM_FPS, 1, 120);
+  checkNumber('audio.lufs', table.audio?.lufs ?? -14, -70, -5);
+  checkNumber('audio.peak', table.audio?.peak ?? -1, -9, 0);
+  return { ...table, base, at, scenes, draft, fullSize: size,
     size: draft ? { width: even(size.width), height: even(size.height) } : size,
     fps: draft ? DRAFT.fps : table.fps ?? FILM_FPS,
     quality: draft ? DRAFT.quality : { crf: 16, preset: 'slow', ...table.quality },
@@ -74,15 +89,15 @@ export function readTable(file, options = {}) {
 export function sceneDefinition(table, scene) {
   const definition = readDefinition(table.at(scene.recording));
   if (!isFilm(definition)) throw new Error(`${scene.recording} needs "motion": "film" to be built into a video.`);
-  const timing = { ...(definition.film?.timing ?? {}), tailMs: scene.tailMs ?? table.gapMs };
-  const film = { ...merged(table.film ?? {}, definition.film), size: table.size, fps: table.fps, timing };
+  const shared = merged(table.film ?? {}, definition.film);
+  const film = { ...shared, size: table.size, fullSize: table.fullSize, fps: table.fps, timing: { ...shared.timing, tailMs: scene.tailMs ?? table.gapMs } };
   return { ...definition, film: scene.film ? merged(film, scene.film) : film };
 }
 
 /** The take of a definition: the one on disk while it still matches, else a new one, signed in first when it asks for that. */
 export async function takeFor(definition, directory, { record = false } = {}) {
   const found = readTake(directory);
-  if (found && !record && found.fingerprint === takeFingerprint(definition)) return { take: found, recorded: false };
+  if (found && !record && takeMatches(found, definition)) return { take: found, recorded: false };
   await ensureAuthState(definition);
   return { take: await captureTake(definition, directory), recorded: true };
 }
@@ -124,7 +139,7 @@ function flightScene(table, scene, before, options) {
   }
   const voices = new Map(flight.parts.map((part) => {
     const file = findVoice(table.voices, part.id);
-    return [part.id, file && part.narration ? readVoice(file, clipNarration(partDefinition(flight, part), table.base).text, options.wordCache) : null];
+    return [part.id, file && part.narration ? readVoice(file, clipNarration(partDefinition(flight, part), path.dirname(table.at(scene.flight))).text, options.wordCache) : null];
   }));
   const from = before?.timeline ? before : null;
   const plan = planFlight(flight, voices, { size, fps, opening: from && lastWindow(from), holdMs: options.overlapMs });
@@ -184,8 +199,8 @@ export async function planVideo(table, options = {}) {
         minFrames: Math.max(overlap + out + 1, grid(scene.minMs ?? 0)) });
       if (timeline.pointer.shown) pointerFrom = timeline.pointer.end;
       if (voice) speak(voice, timeline.voice[0].at);
-      Object.assign(entry, { definition, take, recorded, timeline, frames: timeline.frames,
-        warnings: [...entry.warnings, ...timeline.warnings, ...checkTimeline(timeline).problems] });
+      Object.assign(entry, { definition, take, recorded, timeline, frames: timeline.frames, problems: checkTimeline(timeline).problems });
+      entry.warnings.push(...timeline.warnings, ...entry.problems);
     } else {
       const part = scene.kind === 'video' ? videoPart(table, scene) : { durationMs: scene.ms ?? 2500 };
       const leadMs = scene.leadMs ?? 400;
@@ -219,25 +234,28 @@ async function drawScene(table, scene, open, before) {
       : scene.kind === 'card' ? [scene.card, film.backdrop, scene.frames, scene.card.logo ? fs.readFileSync(table.at(scene.card.logo)) : null]
       : [scene.part, fs.statSync(scene.part.file).mtimeMs, fs.statSync(scene.part.file).size, scene.smooth, scene.frames];
   const key = digest(code, table.size, table.fps, cuts, ...content);
-  const file = path.join(table.work, 'scenes', `${scene.id}-${key}.mkv`);
+  // A draft and the full size are kept side by side, so going from one to the other draws nothing again.
+  const kept = `${scene.id}-${table.size.width}x${table.size.height}-${table.fps}`;
+  const folder = path.join(table.work, 'scenes');
+  const file = path.join(folder, `${kept}-${key}.mkv`);
   if (fs.existsSync(file)) return { file, drawn: false };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const { base } = path.parse(file);
-  const partial = path.join(path.dirname(file), `partial-${base}`);
+  fs.mkdirSync(folder, { recursive: true });
+  const partial = path.join(folder, `partial-${path.basename(file)}`);
   if (scene.kind === 'recording') await (await open()).clip(scene.take, scene.timeline, film, partial, { cuts });
   else if (scene.kind === 'flight') {
     // The window it starts from is the last picture of the clip before it.
-    const picture = scene.opening ? path.join(path.dirname(file), `${scene.id}-opening.png`) : null;
+    const picture = scene.opening ? path.join(folder, `${scene.id}-opening.png`) : null;
     if (picture) await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-sseof', '-0.5', '-i', before.file, '-update', '1', '-vf', 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24', picture]);
     await (await open()).flight({ ...scene.plan, voice: null }, scene.frames, picture, partial, { cuts });
     if (picture) fs.rmSync(picture, { force: true });
   } else if (scene.kind === 'card') {
     const card = scene.card.logo ? { ...scene.card, logo: table.at(scene.card.logo) } : scene.card;
-    await (await open()).card(card, film, { durationMs: (scene.frames * 1000) / table.fps, fps: table.fps, folder: path.dirname(file), name: scene.id }, partial, { cuts });
+    await (await open()).card(card, film, { durationMs: (scene.frames * 1000) / table.fps, fps: table.fps, folder, name: scene.id }, partial, { cuts });
   } else {
     const { width, height } = table.size;
     const { part } = scene;
-    const input = part.still ? ['-loop', '1', '-framerate', String(table.fps), '-i', part.file]
+    // Without a pattern type, a "%" in the path of a picture is read as the place of a number.
+    const input = part.still ? ['-f', 'image2', '-pattern_type', 'none', '-loop', '1', '-framerate', String(table.fps), '-i', part.file]
       : ['-ss', (part.from / 1000).toFixed(6), '-t', (part.length / 1000).toFixed(6), '-i', part.file];
     // Slowed pictures repeat frames; `smooth` draws the frames in between instead.
     const pace = part.still ? '' : `setpts=${part.stretch.toFixed(6)}*(PTS-STARTPTS),${scene.smooth ? `minterpolate=fps=${table.fps}:mi_mode=mci:mc_mode=aobmc:vsbmc=1` : `fps=${table.fps}`},`;
@@ -246,11 +264,22 @@ async function drawScene(table, scene, open, before) {
       + `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop=-1`, '-frames:v', String(scene.frames),
       ...KEPT, '-g', String(table.fps), '-force_key_frames', cutTimes(cuts, table.fps) || '0', partial]);
   }
-  for (const old of fs.readdirSync(path.dirname(file))) {
-    if (old.startsWith(`${scene.id}-`) && old.endsWith('.mkv') && old.length === base.length) fs.rmSync(path.join(path.dirname(file), old));
+  for (const old of fs.readdirSync(folder)) {
+    // Drawings of earlier versions carry no size in their name.
+    const [, name] = /^(.+)-[\da-f]{20}\.(?:mkv|check\.json)$/.exec(old) ?? [];
+    if (name === kept || name === scene.id) fs.rmSync(path.join(folder, old));
   }
   fs.renameSync(partial, file);
   return { file, drawn: true };
+}
+
+/** The motion check of a drawn clip. Its result is kept beside the clip, so a fault is told again until it is gone. */
+async function checkDrawn(scene) {
+  const file = scene.file.replace(/\.mkv$/, '.check.json');
+  if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  const { problems, numbers } = await checkClip(scene.file, scene.timeline);
+  fs.writeFileSync(file, `${JSON.stringify({ problems, numbers })}\n`);
+  return { problems, numbers };
 }
 
 /** Cut a scene at its transitions without a new encode: [head, body, tail], null where there is none. */
@@ -258,7 +287,7 @@ async function cutScene(scene, file, folder, fps) {
   const cuts = [scene.overlap, scene.frames - scene.out].filter((cut) => cut > 0 && cut < scene.frames);
   if (!cuts.length) return { head: null, body: file, tail: null };
   await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-c', 'copy', '-f', 'segment',
-    '-segment_times', cutTimes(cuts, fps), '-reset_timestamps', '1', path.join(folder, `${scene.id}-%d.mkv`)]);
+    '-segment_times', cutTimes(cuts, fps), '-reset_timestamps', '1', `${scene.id}-%d.mkv`], { cwd: folder });
   const parts = [...cuts, null].map((_, index) => path.join(folder, `${scene.id}-${index}.mkv`));
   return { head: scene.overlap ? parts.shift() : null, body: parts.shift(), tail: scene.out ? parts.shift() : null };
 }
@@ -276,12 +305,8 @@ async function loudness({ file, fromMs, durationMs }) {
   return Number.isFinite(value) && value > -69 ? value : null;
 }
 
-/** One sound track for the whole video: every sound at its place and equally loud, then the whole to its target. */
-async function mixSound(table, plan, output) {
-  const tracks = plan.scenes.flatMap((scene) => scene.tracks.map((track) => ({ ...track, atMs: (scene.start * 1000) / plan.fps + track.atMs })));
-  const seconds = plan.frames / plan.fps;
-  const target = { lufs: -14, peak: -1, ...table.audio };
-  if (!tracks.length) return null;
+/** Put sounds on one track of `seconds`, each at its place and equally loud. */
+async function mixTracks(tracks, seconds, output) {
   const chains = await Promise.all(tracks.map(async (track, index) => {
     const level = await loudness(track);
     const gain = (level === null ? 0 : -18 - level) + track.gainDb;
@@ -293,13 +318,35 @@ async function mixSound(table, plan, output) {
   const mix = `${chains.join(';')};${tracks.map((_, index) => `[v${index}]`).join('')}amix=inputs=${tracks.length}:normalize=0:duration=longest,`
     + `apad=whole_dur=${seconds.toFixed(3)},atrim=0:${seconds.toFixed(3)}`;
   const inputs = tracks.flatMap((track) => ['-i', track.file]);
+  await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', ...inputs, '-filter_complex', `${mix}[a]`, '-map', '[a]', '-c:a', 'pcm_f32le', output], { maxBuffer: 1 << 28 });
+}
+
+/** One sound track for the whole video: every sound at its place and equally loud, then the whole to its target. */
+export async function mixSound(table, plan, output) {
+  const tracks = plan.scenes.flatMap((scene) => scene.tracks.map((track) => ({ ...track, atMs: (scene.start * 1000) / plan.fps + track.atMs })));
+  const seconds = plan.frames / plan.fps;
+  const target = { lufs: -14, peak: -1, ...table.audio };
+  if (!tracks.length) return null;
+  // Windows takes no command longer than 32,767 characters, so many sounds are mixed in groups first.
+  const groups = [];
+  for (let first = 0; first < tracks.length; first += SOUNDS_AT_ONCE) {
+    groups.push(`${output}.${groups.length}.wav`);
+    await mixTracks(tracks.slice(first, first + SOUNDS_AT_ONCE), seconds, groups.at(-1));
+  }
   const raw = `${output}.mix.wav`;
-  await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', ...inputs, '-filter_complex', `${mix}[a]`, '-map', '[a]', '-c:a', 'pcm_f32le', raw], { maxBuffer: 1 << 28 });
+  if (groups.length === 1) fs.renameSync(groups[0], raw);
+  else {
+    await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', ...groups.flatMap((file) => ['-i', file]), '-filter_complex',
+      `amix=inputs=${groups.length}:normalize=0:duration=longest[a]`, '-map', '[a]', '-c:a', 'pcm_f32le', raw]);
+    for (const file of groups) fs.rmSync(file, { force: true });
+  }
   const aim = `loudnorm=I=${target.lufs}:TP=${target.peak}:LRA=11`;
   const { stderr } = await run(ffmpegPath, ['-hide_banner', '-i', raw, '-af', `${aim}:print_format=json`, '-f', 'null', '-'], { maxBuffer: 1 << 28 });
   const found = JSON.parse(stderr.slice(stderr.lastIndexOf('{'), stderr.lastIndexOf('}') + 1));
-  await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-i', raw, '-af', `${aim}:measured_I=${found.input_i}:measured_TP=${found.input_tp}:`
-    + `measured_LRA=${found.input_lra}:measured_thresh=${found.input_thresh}:offset=${found.target_offset}:linear=true,aresample=48000`, '-c:a', 'pcm_s24le', output]);
+  // Silence has no loudness to bring to a target.
+  const level = Number.isFinite(Number(found.input_i)) && Number.isFinite(Number(found.target_offset))
+    ? `${aim}:measured_I=${found.input_i}:measured_TP=${found.input_tp}:measured_LRA=${found.input_lra}:measured_thresh=${found.input_thresh}:offset=${found.target_offset}:linear=true,` : '';
+  await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-i', raw, '-af', `${level}aresample=48000`, '-c:a', 'pcm_s24le', output]);
   fs.rmSync(raw, { force: true });
   return output;
 }
@@ -334,9 +381,15 @@ function writeText(table, plan) {
 
 /**
  * Build the video of a table. `options.only` draws and checks some scenes without joining them. Returns the plan with
- * the file and the checks of every scene.
+ * the file and the checks of every scene; what the motion check found is in the `problems` of a scene.
  */
-export async function buildVideo(table, options = {}) {
+export function buildVideo(table, options = {}) {
+  return withLock(path.join(table.work, 'build.lock'), table.work, () => build(table, options));
+}
+
+async function build(table, options) {
+  const folder = path.join(table.work, 'scenes');
+  for (const name of fs.existsSync(folder) ? fs.readdirSync(folder) : []) if (name.startsWith('partial-')) fs.rmSync(path.join(folder, name), { force: true });
   const say = options.log ?? console.log;
   const plan = await planVideo(table, options);
   const chosen = options.only?.length ? plan.scenes.filter((scene) => options.only.includes(scene.id)) : plan.scenes;
@@ -352,10 +405,11 @@ export async function buildVideo(table, options = {}) {
       const before = plan.scenes[plan.scenes.indexOf(scene) - 1];
       if (scene.opening && !before.file) Object.assign(before, await drawScene(table, before, open));
       Object.assign(scene, await drawScene(table, scene, open, before));
-      if (scene.kind === 'recording' && scene.drawn && options.check !== false) {
-        const result = await checkClip(scene.file, scene.timeline);
-        scene.checked = result.numbers;
-        scene.warnings.push(...result.problems);
+      if (scene.kind === 'recording' && options.check !== false) {
+        const { problems, numbers } = await checkDrawn(scene);
+        scene.checked = numbers;
+        scene.problems.push(...problems);
+        scene.warnings.push(...problems);
       }
       say(`[film] ${index + 1}/${chosen.length} ${scene.id}: ${(scene.frames / plan.fps).toFixed(1)} s, `
         + `${scene.drawn ? `drawn in ${((Date.now() - started) / 1000).toFixed(0)} s` : 'unchanged'}${scene.warnings.length ? `; ${scene.warnings.join('; ')}` : ''}`);
@@ -383,13 +437,13 @@ export async function buildVideo(table, options = {}) {
     before = cut;
   }
   const listFile = path.join(parts, 'list.txt');
-  fs.writeFileSync(listFile, list.map((file) => `file '${path.resolve(file).replaceAll('\\', '/').replaceAll("'", "'\\''")}'`).join('\n'));
+  fs.writeFileSync(listFile, concatList(list));
   fs.mkdirSync(path.dirname(table.output), { recursive: true });
   const sound = await mixSound(table, plan, path.join(parts, 'sound.wav'));
   say('[film] joining the scenes and encoding the video once ...');
-  const partial = table.output.replace(/(\.\w+)$/, '.partial$1');
+  const partial = partialPath(table.output);
   await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', listFile, ...(sound ? ['-i', sound] : []),
-    '-map', '0:v:0', ...(sound ? ['-map', '1:a:0'] : []), '-vf', `settb=1/${plan.fps},setpts=N`, '-fps_mode', 'passthrough', '-c:v', 'libx264',
+    '-map', '0:v:0', ...(sound ? ['-map', '1:a:0'] : []), '-vf', `settb=1/${plan.fps},setpts=N,fps=${plan.fps}`, '-fps_mode', 'passthrough', '-c:v', 'libx264',
     '-preset', table.quality.preset, '-crf', String(table.quality.crf), '-g', String(plan.fps * 2), '-pix_fmt', 'yuv420p', ...COLOR_ARGS,
     ...(sound ? ['-c:a', 'aac', '-b:a', table.audio?.bitrate ?? '320k', '-ar', '48000'] : []), '-movflags', '+faststart', partial], { maxBuffer: 1 << 28 });
   const frames = await countFrames(partial);

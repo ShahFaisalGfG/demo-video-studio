@@ -34,8 +34,12 @@ li{margin:10px 0}button{margin-top:18px;padding:14px 26px;border:0;border-radius
 /** Whether faster-whisper already has a speech model. */
 export function checkModelPresent(model) {
   const hub = path.join(ALIGN_MODEL_DIR, 'hub');
-  return fs.existsSync(hub) && fs.readdirSync(hub).some((entry) => entry.startsWith('models--') && entry.endsWith(`-${model}`)
-    && fs.existsSync(path.join(hub, entry, 'snapshots')));
+  // The model itself is the last and largest file, so a stopped download still counts as missing.
+  return fs.existsSync(hub) && fs.readdirSync(hub).some((entry) => {
+    const snapshots = path.join(hub, entry, 'snapshots');
+    return entry.startsWith('models--') && entry.endsWith(`-${model}`) && fs.existsSync(snapshots)
+      && fs.readdirSync(snapshots).some((revision) => fs.existsSync(path.join(snapshots, revision, 'model.bin')));
+  });
 }
 
 function commandVersion(command) {
@@ -121,7 +125,10 @@ export function explainFailure(output) {
   if (known) return known[1];
   const lines = output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   // An uncaught error prints its message first and a stack trace after it, which says nothing to a user.
-  const thrown = lines.map((line) => /^(?:\w*Error)(?: \[\w+\])?: (.+)/.exec(line)?.[1]).find(Boolean);
+  const reason = (line) => /^\[cause\]: (?:\w*Error)(?: \[\w+\])?: (.+)/.exec(line)?.[1];
+  // The last cause is where it began; a failed command's own cause only repeats the command.
+  const cause = lines.map(reason).filter((text) => text && !/^Command failed/.test(text)).at(-1);
+  const thrown = cause ?? lines.map((line) => /^(?:\w*Error)(?: \[\w+\])?: (.+)/.exec(line)?.[1]).find(Boolean);
   return thrown ?? lines.findLast((line) => /error|failed|refus|require|missing|differ|expected|✘/i.test(line)) ?? lines.at(-1)
     ?? 'The step stopped without a message.';
 }

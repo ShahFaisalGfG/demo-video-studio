@@ -11,8 +11,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { installCursorStyle } from './human-cursor.mjs';
 import { scrollPlan } from './film-motion.mjs';
+import { withLock } from './media-files.mjs';
 import { applyRecordingPreset } from './presets.mjs';
-import { assertStep, conditionMatches, contextOptions, openTarget, prepareState, resolveVars, waitBeforeStep } from './recorder-adapter.mjs';
+import { assertStep, conditionMatches, contextOptions, openTarget, prepareState, waitBeforeStep } from './recorder-adapter.mjs';
+import { locatorText, resolveVars } from './variables.mjs';
 
 const TAKE_VERSION = 2;
 /** Elements that mean the page is still loading; `film.loading` adds the app's own. */
@@ -22,12 +24,11 @@ const CAPTURE_KEYS = ['action', 'selector', 'text', 'key', 'url', 'at', 'to', 'x
   'clear', 'duration', 'box', 'reveal', 'margin', 'align', 'scrollMs'];
 const DEFINITION_KEYS = ['url', 'viewport', 'colorScheme', 'locale', 'timezoneId', 'setup', 'localStorage', 'cookies', 'headers',
   'waitForSelector', 'storageState'];
+/** What a folder of a take holds; a folder with anything else in it is not one and is never replaced. */
+const TAKE_FILES = ['take.json', 'plates', 'words', 'desktop.ini', '.DS_Store', 'Thumbs.db'];
+/** Fields that show no keyboard text until a whole value is there. */
+const WHOLE_VALUES = ['date', 'time', 'month', 'week', 'datetime-local', 'color', 'range'];
 const POINTS_AT = ['click', 'clickResponse', 'type', 'fill', 'clear', 'select', 'hover', 'point', 'check', 'uncheck', 'upload'];
-
-/** The locator string of a selector: its variables filled in, and ` >>> ` as the step into a frame. */
-export function locatorText(selector) {
-  return resolveVars(selector).replace(/\s*>>>\s*/g, ' >> internal:control=enter-frame >> ');
-}
 
 const pick = (source, keys) => Object.fromEntries(keys.filter((key) => source?.[key] !== undefined).map((key) => [key, source[key]]));
 
@@ -47,19 +48,53 @@ export function takeFingerprint(definition) {
     ...(definition.film?.before ? { before: steps(definition.film.before) } : {}),
     ...(definition.evidence?.length ? { evidence: definition.evidence } : {}),
     steps: steps(definition.steps) };
-  return crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 20);
+  return shortHash(content);
 }
 
-/** The device scale factor of the plates: half as large again as the finished picture, so a zoom stays sharp. */
+const shortHash = (content) => crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 20);
+
+/** What else decides about the pictures of a take. Takes made before this was kept are still good without it. */
+function takeDetails(definition) {
+  const { forbid, loading, scroll } = definition.film ?? {};
+  const lasting = (steps = []) => steps.flatMap((step) => [...(step.live ? [step.ms ?? 1000] : []), ...lasting(step.then), ...lasting(step.else)]);
+  return shortHash({ forbid, loading, scroll, live: lasting(definition.steps) });
+}
+
+const viewportOf = (definition) => definition.viewport ?? { width: 1280, height: 720 };
+
+/** Whether a take on disk still shows what a definition asks for, sharp enough for its video. */
+export function takeMatches(take, source) {
+  if (take.fingerprint !== takeFingerprint(source)) return false;
+  if (take.details === undefined) return true;
+  const definition = applyRecordingPreset(structuredClone(source));
+  return take.details === takeDetails(definition) && take.scale > captureScale(definition, viewportOf(definition)) - 0.001;
+}
+
+/**
+ * The device scale factor of the plates: half as large again as the finished picture, so a zoom stays sharp. A draft is
+ * smaller than its video (`film.fullSize`), and both use the same take.
+ */
 export function captureScale(definition, viewport) {
-  const width = (definition.outputSize ?? definition.film?.size ?? viewport).width;
+  const { width } = definition.film?.fullSize ?? definition.film?.size ?? definition.outputSize ?? viewport;
   return definition.film?.captureScale ?? Math.max(2, (1.5 * width) / viewport.width);
 }
 
-/** Runs in the page: the scroll moves that bring an element into the comfortable part of the picture. */
-function planReveal(element, { margin, align }) {
+/**
+ * Runs in the frame of an element: the scroll moves that bring it into the comfortable part of the picture. For an
+ * element inside a frame, `part` is the place of that element in the frame `element`. Returns how far the longest move
+ * goes, and where the element then stands.
+ */
+function planReveal(element, { margin, align, part }) {
   const moves = [];
   const root = document.scrollingElement;
+  const above = (node) => node.assignedSlot ?? node.parentElement ?? node.getRootNode().host ?? null;
+  const place = () => {
+    const box = element.getBoundingClientRect();
+    if (!part) return { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+    const css = getComputedStyle(element);
+    const [x, y] = [box.left + element.clientLeft + parseFloat(css.paddingLeft), box.top + element.clientTop + parseFloat(css.paddingTop)];
+    return { left: x + part.left, top: y + part.top, right: x + part.right, bottom: y + part.bottom };
+  };
   const shift = (low, high, start, end) => {
     const room = high - low;
     const pad = Math.min(room * margin, Math.max(0, (room - (end - start)) / 2));
@@ -77,13 +112,13 @@ function planReveal(element, { margin, align }) {
     return 0;
   };
   const saved = [];
-  for (let node = element.parentElement; node; node = node === root ? null : node.parentElement ?? root) {
+  for (let node = above(element) ?? root; node; node = node === root ? null : above(node) ?? root) {
     const css = getComputedStyle(node);
     const isRoot = node === root;
     const canY = node.scrollHeight > node.clientHeight + 1 && (isRoot || /auto|scroll|overlay/.test(css.overflowY));
     const canX = node.scrollWidth > node.clientWidth + 1 && (isRoot || /auto|scroll|overlay/.test(css.overflowX));
     if (!canY && !canX) continue;
-    const target = element.getBoundingClientRect();
+    const target = place();
     const frame = isRoot ? { top: covered(target), left: 0, bottom: innerHeight, right: innerWidth } : node.getBoundingClientRect();
     const from = { x: node.scrollLeft, y: node.scrollTop };
     node.scrollTo({ left: from.x + (canX ? shift(frame.left, frame.right, target.left, target.right) : 0),
@@ -92,9 +127,10 @@ function planReveal(element, { margin, align }) {
     saved.push([node, from]);
     if (Math.abs(to.x - from.x) >= 1 || Math.abs(to.y - from.y) >= 1) moves.push({ node, from, to });
   }
+  const reached = place();
   for (const [node, from] of saved) node.scrollTo({ left: from.x, top: from.y, behavior: 'instant' });
   window.__demoVideoScroll = moves;
-  return moves.reduce((longest, { from, to }) => Math.max(longest, Math.hypot(to.x - from.x, to.y - from.y)), 0);
+  return { distance: moves.reduce((longest, { from, to }) => Math.max(longest, Math.hypot(to.x - from.x, to.y - from.y)), 0), place: reached };
 }
 
 /**
@@ -124,7 +160,10 @@ function installClock() {
 function planScroll(element, { x, y }) {
   const node = element ?? document.scrollingElement;
   const from = { x: node.scrollLeft, y: node.scrollTop };
-  const to = { x: Math.min(Math.max(0, from.x + x), node.scrollWidth - node.clientWidth),
+  // A container that reads from right to left starts at 0 and counts down.
+  const most = node.scrollWidth - node.clientWidth;
+  const [low, high] = getComputedStyle(node).direction === 'rtl' ? [-most, 0] : [0, most];
+  const to = { x: Math.min(Math.max(low, from.x + x), high),
     y: Math.min(Math.max(0, from.y + y), node.scrollHeight - node.clientHeight) };
   window.__demoVideoScroll = [{ node, from, to }];
   return Math.hypot(to.x - from.x, to.y - from.y);
@@ -172,39 +211,71 @@ function waitUntilQuiet({ loading, quietMs, limitMs }) {
   });
 }
 
-/** Runs in the page: the text a viewer can read, field values included. */
-function visibleText() {
+/**
+ * Runs in every frame: the text a viewer can read, field values included. `area` is the part of this frame that is in the
+ * picture. For a `frame` element it returns the part of that frame which can be seen, or null, instead of its text.
+ */
+function visibleText(frame, area) {
   const found = [];
   const shown = (node, rect) => {
-    let box = { left: Math.max(0, rect.left), top: Math.max(0, rect.top), right: Math.min(innerWidth, rect.right),
-      bottom: Math.min(innerHeight, rect.bottom) };
-    for (let parent = node; parent && box.right - box.left > 1 && box.bottom - box.top > 1; parent = parent.parentElement) {
+    let box = { left: Math.max(area.left, rect.left), top: Math.max(area.top, rect.top), right: Math.min(area.right, rect.right),
+      bottom: Math.min(area.bottom, rect.bottom) };
+    let clipped = true;
+    for (let parent = node; parent; parent = parent.assignedSlot ?? parent.parentElement ?? parent.getRootNode().host) {
       const css = getComputedStyle(parent);
-      if (css.visibility === 'hidden' && parent === node) return false;
-      if (Number(css.opacity) === 0) return false;
-      if (css.overflowX !== 'visible' || css.overflowY !== 'visible') {
+      if (css.visibility === 'hidden' && parent === node) return null;
+      if (Number(css.opacity) === 0) return null;
+      if (clipped && (css.overflowX !== 'visible' || css.overflowY !== 'visible')) {
         const clip = parent.getBoundingClientRect();
         box = { left: Math.max(box.left, clip.left), top: Math.max(box.top, clip.top), right: Math.min(box.right, clip.right),
           bottom: Math.min(box.bottom, clip.bottom) };
       }
+      // An element that keeps its place in the window is not cut off by the ones around it.
+      if (css.position === 'fixed') clipped = false;
     }
-    return box.right - box.left > 1 && box.bottom - box.top > 1;
+    return box.right - box.left > 1 && box.bottom - box.top > 1 ? box : null;
+  };
+  if (frame) {
+    const css = getComputedStyle(frame);
+    const rect = frame.getBoundingClientRect();
+    const [x, y] = [rect.left + frame.clientLeft + parseFloat(css.paddingLeft), rect.top + frame.clientTop + parseFloat(css.paddingTop)];
+    const box = shown(frame, rect);
+    return box && { left: box.left - x, top: box.top - y, right: box.right - x, bottom: box.bottom - y };
+  }
+  /** The block an element belongs to: text in the same block reads as one line. */
+  const blockOf = (element) => {
+    let block = element;
+    while (block.parentElement && /^(inline|contents)/.test(getComputedStyle(block).display)) block = block.parentElement;
+    return block;
   };
   const walk = (root) => {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     const range = document.createRange();
+    // A word can be put together from several elements, such as one for each letter.
+    let line = { block: null, parts: [] };
+    const finish = () => { if (line.parts.filter((part) => part.trim()).length > 1) found.push(line.parts.join('').replace(/\s+/g, ' ').trim()); };
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!node.data.trim() || !node.parentElement) continue;
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.tagName === 'BR') { finish(); line = { block: null, parts: [] }; }
+        continue;
+      }
+      if (!node.parentElement) continue;
+      if (!node.data.trim()) { line.parts.push(' '); continue; }
       range.selectNodeContents(node);
-      if ([...range.getClientRects()].some((rect) => shown(node.parentElement, rect))) found.push(node.data.trim());
+      if (![...range.getClientRects()].some((rect) => shown(node.parentElement, rect))) continue;
+      found.push(node.data.trim());
+      const block = blockOf(node.parentElement);
+      if (block !== line.block) { finish(); line = { block, parts: [] }; }
+      line.parts.push(node.data);
+    }
+    finish();
+    for (const field of root.querySelectorAll('input,textarea,select')) {
+      if (field.type === 'password' || !shown(field, field.getBoundingClientRect())) continue;
+      found.push(field.tagName === 'SELECT' ? field.selectedOptions[0]?.text ?? '' : field.value || field.placeholder);
     }
     for (const element of root.querySelectorAll('*')) if (element.shadowRoot) walk(element.shadowRoot);
   };
-  walk(document.body);
-  for (const field of document.querySelectorAll('input,textarea,select')) {
-    if (field.type === 'password' || !shown(field, field.getBoundingClientRect())) continue;
-    found.push(field.tagName === 'SELECT' ? field.selectedOptions[0]?.text ?? '' : field.value || field.placeholder);
-  }
+  if (document.body) walk(document.body);
   return found.filter(Boolean).join('\n');
 }
 
@@ -230,9 +301,28 @@ async function moveInto(working, directory) {
   }
 }
 
-/** The frame an element is in. */
-async function frameOf(target) {
-  return (await target.elementHandle()).ownerFrame();
+/** Refuse to put a take where a folder with other files is. */
+function checkTakeFolder(directory) {
+  const other = fs.existsSync(directory) ? fs.readdirSync(directory).filter((name) => !TAKE_FILES.includes(name)) : [];
+  if (other.length) throw new Error(`${directory} holds files that belong to no take, such as ${other[0]}. Choose another folder with --takes or "takes".`);
+}
+
+/** The frames an element is in, from its own out to the page. */
+async function framesOf(target) {
+  const frames = [];
+  for (let frame = await (await target.elementHandle()).ownerFrame(); frame; frame = frame.parentFrame()) frames.push(frame);
+  return frames;
+}
+
+/** Stop waiting for a page that no longer answers, because a script of it never ends. */
+async function answered(promise, limitMs, label) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label}: the page has not answered for ${Math.round(limitMs / 1000)} seconds.`)), limitMs); });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 class FilmTake {
@@ -246,8 +336,8 @@ class FilmTake {
     this.lastDigest = null;
   }
 
-  /** Keep a picture of the page as it is now; an unchanged page gives the plate it already has. */
-  async plate() {
+  /** Keep a picture of the page as it is now and check the words on it; an unchanged page gives the plate it already has. */
+  async plate(label = this.label) {
     // The cut-out counts from the top of the document, so a window that is scrolled moves it.
     const { cssVisualViewport: { pageX, pageY } } = await this.session.send('Page.getLayoutMetrics');
     const { data } = await this.session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true,
@@ -258,12 +348,14 @@ class FilmTake {
       const file = path.join('plates', `${String(this.plates.length).padStart(4, '0')}.png`);
       fs.writeFileSync(path.join(this.directory, file), Buffer.from(data, 'base64'));
       this.plates.push(file.replaceAll('\\', '/'));
+      await this.checkWords(label);
     }
     return this.plates.length - 1;
   }
 
-  /** Wait off camera until the page has settled, check the words on it, and keep its picture. */
+  /** Wait off camera until the page has settled, and keep its picture. */
   async settled(label, step = {}) {
+    this.label = label;
     const limitMs = step.settleMs ?? this.settings.settleMs ?? 8000;
     if (step.readySelector) {
       await this.page.locator(locatorText(step.readySelector)).first().waitFor({ state: 'visible', timeout: step.timeout ?? 20_000 });
@@ -271,17 +363,27 @@ class FilmTake {
     await this.page.waitForLoadState('load').catch(() => {});
     await this.page.waitForLoadState('networkidle', { timeout: Math.min(limitMs, 1500) }).catch(() => {});
     const quiet = { loading: [...LOADING, ...(this.settings.loading ?? [])], quietMs: this.settings.quietMs ?? 300, limitMs };
-    let state = await this.page.evaluate(waitUntilQuiet, quiet).catch(() => null);
+    const wait = () => this.page.evaluate(waitUntilQuiet, quiet);
     // A page change destroys the first wait; the new page gets its own.
-    if (!state) state = await this.page.evaluate(waitUntilQuiet, quiet);
+    const state = await answered(wait().catch(wait), 2 * limitMs + 15_000, label);
     if (state.busy) throw new Error(`${label}: the page was still loading after ${limitMs} ms.`);
-    await this.checkWords(label);
     return this.plate();
+  }
+
+  /** The text in a frame and in the frames inside it, as far as `area` of it is in the picture. */
+  async textOf(frame, area) {
+    const texts = [await frame.evaluate(`(${visibleText})(null, ${JSON.stringify(area)})`)];
+    for (const child of frame.childFrames()) {
+      const element = await child.frameElement().catch(() => null);
+      const seen = await element?.evaluate(visibleText, area).catch(() => null);
+      if (seen) texts.push(await this.textOf(child, seen));
+    }
+    return texts.filter(Boolean).join('\n');
   }
 
   async checkWords(label) {
     if (!this.settings.forbid?.length) return;
-    const text = await this.page.evaluate(visibleText);
+    const text = await this.textOf(this.page.mainFrame(), { left: 0, top: 0, right: this.viewport.width, bottom: this.viewport.height });
     for (const word of forbiddenWords(text, this.settings.forbid)) {
       const line = text.split('\n').find((entry) => forbiddenWords(entry, [word]).length) ?? '';
       this.found.push(`${label}: ${JSON.stringify(word)} in ${JSON.stringify(line.slice(0, 90))}`);
@@ -299,15 +401,17 @@ class FilmTake {
     return matches.first();
   }
 
-  /** Film an eased scroll that was planned in `frame`, the page itself by default: one plate for each picture. */
-  async scroll(distance, durationMs, label, frame = this.page) {
+  /** Film an eased scroll that was planned in `frames`, the page itself by default: one plate for each picture. */
+  async scroll(distance, durationMs, label, frames = [this.page.mainFrame()]) {
     if (distance < 1) return null;
+    this.label = label;
     const { ms, shares } = scrollPlan(distance, durationMs, this.settings.scroll);
     const plates = [];
-    const clock = (action) => this.page.evaluate((name) => window.__demoVideoClock?.[name](), action);
+    // A frame that leaves the page in the meantime has no clock to set.
+    const clock = (action) => Promise.all(this.page.frames().map((frame) => frame.evaluate((name) => window.__demoVideoClock?.[name](), action).catch(() => {})));
     await clock('hold');
     for (const share of shares) {
-      await frame.evaluate(applyScroll, share);
+      for (const frame of frames) await frame.evaluate(applyScroll, share);
       await this.page.evaluate(painted);
       plates.push(await this.plate());
     }
@@ -354,8 +458,16 @@ class FilmTake {
 
   async reveal(target, step, label) {
     if (step.reveal === false) return null;
-    const distance = await target.evaluate(planReveal, { margin: step.margin ?? this.settings.scroll?.margin ?? 0.18, align: step.align });
-    return this.scroll(distance, step.scrollMs, label, await frameOf(target));
+    const wanted = { margin: step.margin ?? this.settings.scroll?.margin ?? 0.18, align: step.align };
+    const frames = await framesOf(target);
+    let { distance, place } = await target.evaluate(planReveal, wanted);
+    // A frame that is itself further down the page has to come into the picture as well.
+    for (const frame of frames.slice(0, -1)) {
+      const outer = await (await frame.frameElement()).evaluate(planReveal, { ...wanted, part: place });
+      distance = Math.max(distance, outer.distance);
+      place = outer.place;
+    }
+    return this.scroll(distance, step.scrollMs, label, frames);
   }
 
   async box(target) {
@@ -369,9 +481,15 @@ class FilmTake {
     entry.box = await this.box(target);
     const { box } = entry;
     const at = step.at ?? (step.action === 'point' ? 'beside' : { x: 0.5, y: 0.5 });
+    const { width, height } = this.viewport;
+    if (box.x >= width - 1 || box.y >= height - 1 || box.x + box.width <= 1 || box.y + box.height <= 1) {
+      throw new Error('the target is outside the picture; leave out "reveal": false, or scroll to it first');
+    }
+    // Of a target larger than the window, the pointer goes to a part that is in the picture.
+    const within = (value, start, length, room) => Math.min(Math.max(value, Math.max(start, 0) + 1), Math.min(start + length, room) - 1);
     entry.point = at === 'beside'
-      ? { x: Math.min(box.x + box.width + 14, this.viewport.width - 24), y: box.y + box.height / 2 }
-      : { x: box.x + box.width * (at.x ?? 0.5), y: box.y + box.height * (at.y ?? 0.5) };
+      ? { x: Math.min(box.x + box.width + 14, width - 24), y: within(box.y + box.height / 2, box.y, box.height, height) }
+      : { x: within(box.x + box.width * (at.x ?? 0.5), box.x, box.width, width), y: within(box.y + box.height * (at.y ?? 0.5), box.y, box.height, height) };
     await this.page.mouse.move(entry.point.x, entry.point.y);
     entry.cursor = at === 'beside' ? 'default'
       : await target.evaluate((element) => window.__demoVideoCursorStyle?.(element) ?? 'default').catch(() => 'default');
@@ -379,13 +497,16 @@ class FilmTake {
     return { x: entry.point.x, y: entry.point.y };
   }
 
-  async type(step, entry) {
+  async type(step, entry, target) {
     const text = resolveVars(step.text);
     if (step.paste || step.action === 'fill') {
-      await this.page.keyboard.insertText(text);
+      if (step.action === 'fill') await target.fill(text);
+      else await this.page.keyboard.insertText(text);
       entry.typed = [await this.plate()];
       return;
     }
+    const kind = await target.evaluate((element) => (element.tagName === 'INPUT' ? element.type : null));
+    if (WHOLE_VALUES.includes(kind)) throw new Error(`a ${kind} field takes no typed text; use "action": "fill" with its whole value, such as "2027-01-31" for a date`);
     entry.typed = [];
     for (const character of text) {
       await this.page.keyboard.type(character);
@@ -430,11 +551,11 @@ class FilmTake {
         await press();
         if (step.clear || step.action !== 'type') await target.fill('');
         entry.focused = await this.plate();
-        if (step.action !== 'clear') await this.type(step, entry);
+        if (step.action !== 'clear') await this.type(step, entry, target);
         break;
       case 'select': await target.selectOption(step.value); break;
       case 'upload':
-        await page.locator(resolveVars(step.selector)).setInputFiles([step.files].flat().map(resolveVars));
+        await page.locator(locatorText(step.selector)).setInputFiles([step.files].flat().map(resolveVars));
         break;
       default: throw new Error(`Unknown action ${step.action}.`);
     }
@@ -475,7 +596,11 @@ class FilmTake {
         }
         entry.moved = this.page.url() !== address;
         if (entry.point) {
-          entry.cursorAfter = await this.page.evaluate(({ x, y }) => window.__demoVideoCursorStyle?.(document.elementFromPoint(x, y)) ?? 'default', entry.point);
+          // What is under the pointer inside a frame cannot be asked from the page; there the pointer keeps its shape.
+          entry.cursorAfter = await this.page.evaluate(({ x, y }) => {
+            const under = document.elementFromPoint(x, y);
+            return under?.tagName === 'IFRAME' ? null : window.__demoVideoCursorStyle?.(under) ?? 'default';
+          }, entry.point) ?? undefined;
         }
       } else if (step.action === 'scroll') {
         const container = step.selector ? await this.target(step) : null;
@@ -483,7 +608,7 @@ class FilmTake {
         else {
           const by = { x: step.x ?? 0, y: step.y ?? 0 };
           const distance = container ? await container.evaluate(planScroll, by) : await this.page.evaluate(`(${planScroll})(null, ${JSON.stringify(by)})`);
-          entry.scroll = await this.scroll(distance, step.duration, label, container ? await frameOf(container) : undefined);
+          entry.scroll = await this.scroll(distance, step.duration, label, container ? (await framesOf(container)).slice(0, 1) : undefined);
         }
         entry.after = this.plates.length - 1;
       } else if (['zoom', 'camera', 'spotlight'].includes(step.action)) {
@@ -500,6 +625,7 @@ class FilmTake {
         await this.page.waitForResponse((response) => response.url().includes(resolveVars(step.urlPattern)), { timeout: step.timeout ?? 10_000 });
         entry.after = await this.settled(label, step);
       } else if (['wait', 'hideCursor', 'showCursor', 'screenshot'].includes(step.action)) {
+        this.label = label;
         if (step.live) entry.live = await this.live(step.ms ?? 1000);
         entry.after = step.waitFor || step.live ? await this.settled(label, step) : before;
       } else throw new Error(`Unknown action ${step.action}.`);
@@ -524,11 +650,18 @@ export function readTake(directory) {
  * was. Returns the take.
  */
 export async function captureTake(source, directory, options = {}) {
+  const folder = path.resolve(directory);
+  return withLock(`${folder}.lock`, `the take ${folder}`, () => film(source, folder, options));
+}
+
+async function film(source, directory, options) {
   const definition = applyRecordingPreset(structuredClone(source));
-  const { chromium } = await import('playwright');
-  const viewport = definition.viewport ?? { width: 1280, height: 720 };
+  const viewport = viewportOf(definition);
   const scale = captureScale(definition, viewport);
-  const working = `${path.resolve(directory)}.new`;
+  const working = `${directory}.new`;
+  checkTakeFolder(directory);
+  checkTakeFolder(working);
+  const { chromium } = await import('playwright');
   fs.rmSync(working, { recursive: true, force: true });
   fs.mkdirSync(path.join(working, 'plates'), { recursive: true });
   const browser = await chromium.launch({ headless: options.headless ?? true });
@@ -559,7 +692,7 @@ export async function captureTake(source, directory, options = {}) {
     // The pictures count as well: a page can change between two takes of the same steps.
     const pictures = crypto.createHash('sha1');
     for (const file of take.plates) pictures.update(fs.readFileSync(path.join(working, file)));
-    const log = { version: TAKE_VERSION, fingerprint: takeFingerprint(definition), viewport, scale,
+    const log = { version: TAKE_VERSION, fingerprint: takeFingerprint(definition), details: takeDetails(definition), viewport, scale,
       size: { width: Math.round(viewport.width * scale), height: Math.round(viewport.height * scale) },
       pictures: pictures.digest('hex'), plates: take.plates, steps: take.steps };
     fs.writeFileSync(path.join(working, 'take.json'), `${JSON.stringify(log, null, 1)}\n`);

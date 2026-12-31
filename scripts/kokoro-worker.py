@@ -3,9 +3,13 @@ import difflib
 import io
 import json
 import sys
+from pathlib import Path
 
 import soundfile
 from kokoro_onnx import Kokoro
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from espeak_data import use_readable_data_path  # noqa: E402  (the isolated interpreter leaves this folder out)
 
 # Phonemes that end or join words without being spoken sounds of their own.
 MARKS = set(" ,.;:!?\u2014\u2026\"'()")
@@ -58,6 +62,7 @@ def main() -> None:
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     model, voices = sys.argv[1], sys.argv[2]
+    use_readable_data_path()
     kokoro = Kokoro(model, voices)
     known = set(kokoro.get_voices())
     answer({"ready": True, "voices": sorted(known), "timed": bool(getattr(kokoro, "has_timings", False))})

@@ -162,7 +162,7 @@ Run the structural verifier before synthesis:
 node "$HOME/.demo_video/scripts/verify-steps.mjs" demo/<name>.recording.json --base-url <url>
 ```
 
-Add root `evidence` entries for DOM state and set `quality.requireEvidence: true` when proof is required. Add `quality.visualEvidence` for final-frame OCR or reference-image comparison. The compiler refuses missing, stale, or failed evidence.
+Add root `evidence` entries for DOM state and set `quality.requireEvidence: true` when proof is required. Add `quality.visualEvidence` for final-frame OCR or reference-image comparison. The compiler refuses missing, stale, or failed evidence. A rejected video is kept as `demo/output/<name>.rejected.mp4`, and an accepted one stays where it is.
 
 Add `quality.semanticEvidence` only when a storyboard claim requires interpretation beyond OCR or image similarity. Point `DEMO_VLM_BASE_URL` at a local OpenAI-compatible Qwen3-VL endpoint. Semantic evidence is opt-in because it is slower and may transmit screenshots to the configured endpoint.
 

@@ -6,6 +6,8 @@ import { clamp, ease } from './film-ease.mjs';
 
 export const VIEW = { fov: 32, distance: 10, wide: 43 };
 const RAD = Math.PI / 180;
+/** Points of a picture for one unit at a distance of one. A picture less wide than 16:9 shows the same width, and more above and below. */
+export const zoomOf = ({ width, height }) => Math.min(height, (width * 9) / 16) / 2 / Math.tan((VIEW.fov / 2) * RAD);
 /** Where a light stands in its own picture, and the row its steps stand in. */
 export const LIGHT = [-3.25, 0.36, 0];
 export const STATION = { left: -1.02, right: 3.86, y: -0.55, radius: 0.45 };
@@ -175,7 +177,7 @@ export function onPicture(eye, point, size) {
   const way = add(point, eye.at, -1);
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const depth = dot(way, eye.forward);
-  const zoom = size.height / 2 / Math.tan((VIEW.fov / 2) * RAD);
+  const zoom = zoomOf(size);
   return { x: size.width / 2 + (dot(way, eye.right) / depth) * zoom, y: size.height / 2 - (dot(way, eye.up) / depth) * zoom, depth };
 }
 

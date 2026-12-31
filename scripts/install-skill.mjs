@@ -80,20 +80,30 @@ function copySkill(skillsFolder, force) {
     console.log(`[install] already installed at ${target}`);
     return true;
   }
-  if (fs.existsSync(target)) {
-    if (!force) {
-      console.error(`[install] kept the copy at ${target}. Run this again with --force to replace it.`);
-      return false;
-    }
-    const backup = backupPath(backups, SKILL_ID);
-    moveFolder(target, backup);
-    console.log(`[install] preserved previous copy at ${backup}`);
+  const replaces = fs.existsSync(target);
+  if (replaces && !force) {
+    console.error(`[install] kept the copy at ${target}. Run this again with --force to replace it.`);
+    return false;
   }
   fs.mkdirSync(folder, { recursive: true });
-  fs.cpSync(skillRoot, target, {
-    recursive: true,
-    filter: (source) => !['.git', 'dist', '__pycache__', 'research'].includes(path.basename(source)) && !source.endsWith('.partial'),
-  });
+  // The new copy is complete before the working one moves, so a full disk or a stopped run never leaves half a skill.
+  const incoming = path.join(folder, `.${SKILL_ID}.partial`);
+  const backup = backupPath(backups, SKILL_ID);
+  fs.rmSync(incoming, { recursive: true, force: true });
+  try {
+    fs.cpSync(skillRoot, incoming, { recursive: true, filter: (source) => source === skillRoot
+      || (!['.git', 'dist', '__pycache__', 'research', 'node_modules'].includes(path.basename(source)) && !source.endsWith('.partial')) });
+    if (replaces) moveFolder(target, backup);
+    try {
+      moveFolder(incoming, target);
+    } catch (error) {
+      if (replaces) moveFolder(backup, target);
+      throw error;
+    }
+  } finally {
+    fs.rmSync(incoming, { recursive: true, force: true });
+  }
+  if (replaces) console.log(`[install] preserved previous copy at ${backup}`);
   moveLegacyCopy(folder, backups);
   console.log(`[install] installed ${target}`);
   return true;

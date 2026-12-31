@@ -11,7 +11,7 @@ from faster_whisper import WhisperModel
 
 def normalize(value: str) -> str:
     """Normalize speech and reference text for tolerant comparison."""
-    return re.sub(r"[^a-z0-9]", "", value.lower())
+    return re.sub(r"[\W_]+", "", value.lower())
 
 
 def edit_distance(left: str, right: str) -> int:
@@ -83,7 +83,7 @@ def main() -> None:
     expected = normalize(payload["expected"])
     results = []
     for candidate in payload["candidates"]:
-        segments, _ = model.transcribe(candidate["path"], language="en", vad_filter=True, beam_size=3)
+        segments, _ = model.transcribe(candidate["path"], language=candidate.get("language", "en"), vad_filter=True, beam_size=3)
         transcript = " ".join(segment.text.strip() for segment in segments).strip()
         observed = normalize(transcript)
         similarity = 1 - edit_distance(expected, observed) / max(1, len(expected), len(observed))
@@ -91,7 +91,8 @@ def main() -> None:
         score = max(0.0, similarity) * 0.75 + metrics["acousticScore"] * 0.25
         results.append({**candidate, **metrics, "transcript": transcript, "pronunciationSimilarity": similarity, "score": score})
     results.sort(key=lambda item: item["score"], reverse=True)
-    Path(args.output).write_text(json.dumps({"selected": results[0]["id"], "results": results}, indent=2), encoding="utf-8")
+    Path(args.output).write_text(json.dumps({"selected": results[0]["id"], "selectedIndex": results[0]["index"],
+                                             "results": results}, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

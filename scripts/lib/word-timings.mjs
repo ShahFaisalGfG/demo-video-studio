@@ -6,8 +6,9 @@
 // next to the SRT, `<name>.words.json`, which every tool that changes timing maps along with the cues.
 
 import fs from 'node:fs';
+import { columns, joinWords, splitWords } from './text-words.mjs';
 
-const normalize = (token) => token.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const normalize = (token) => token.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 
 /** Matched token index pairs from a longest-common-subsequence diff of two normalized token lists. */
 function matchedPairs(left, right) {
@@ -34,7 +35,7 @@ function matchedPairs(left, right) {
  * that run's span in proportion to word length; a caption word with no spoken counterpart gets a zero-length time.
  */
 export function alignWords(displayText, spokenWords) {
-  const display = String(displayText).split(/\s+/).filter(Boolean);
+  const display = splitWords(displayText);
   if (!display.length || !spokenWords?.length) return null;
   const pairs = [...matchedPairs(display.map(normalize), spokenWords.map((word) => normalize(word.text))),
     [display.length, spokenWords.length]];
@@ -74,17 +75,24 @@ function round(seconds) {
 
 /** Wrap a phrase onto one line, or two balanced lines when it is longer than maxLineChars. */
 export function wrapPhrase(words, maxLineChars) {
-  const text = words.join(' ');
-  if (text.length <= maxLineChars || words.length < 2) return text;
+  const text = joinWords(words);
+  if (columns(text) <= maxLineChars || words.length < 2) return text;
   let best = null;
   for (let split = 1; split < words.length; split += 1) {
-    const first = words.slice(0, split).join(' ');
-    const second = words.slice(split).join(' ');
-    const score = Math.max(first.length, second.length) * 10 + Math.abs(first.length - second.length);
+    const first = joinWords(words.slice(0, split));
+    const second = joinWords(words.slice(split));
+    const [upper, lower] = [columns(first), columns(second)];
+    const score = Math.max(upper, lower) * 10 + Math.abs(upper - lower);
     if (!best || score < best.score) best = { score, text: `${first}\n${second}` };
   }
   return best.text;
 }
+
+const cueText = (words) => joinWords(words.map((word) => word.text));
+const cueColumns = (words) => columns(cueText(words));
+/** The end of a sentence or clause, and the end of a sentence, in Latin and in East Asian writing. */
+const PAUSES = /[.?!;:。？！；：]["')\]」』”]*$/;
+const ENDS = /[.?!。？！]["')\]」』”]*$/;
 
 /**
  * Group timed words into phrase-level captions of at most maxWords words and two lines of maxLineChars.
@@ -96,13 +104,13 @@ export function groupCaptions(words, { maxWords = 8, maxLineChars = 39, minWords
   let current = [];
   for (const word of words) {
     const candidate = [...current, word];
-    if (current.length && (candidate.length > maxWords || candidate.map((item) => item.text).join(' ').length > maxLineChars * 2)) {
+    if (current.length && (candidate.length > maxWords || cueColumns(candidate) > maxLineChars * 2)) {
       groups.push(current);
       current = [word];
     } else {
       current = candidate;
     }
-    if (current.length >= minWords && /[.?!;:]["')\]]*$/.test(current.at(-1).text)) {
+    if (current.length >= minWords && PAUSES.test(current.at(-1).text)) {
       groups.push(current);
       current = [];
     }
@@ -113,7 +121,7 @@ export function groupCaptions(words, { maxWords = 8, maxLineChars = 39, minWords
     const previous = merged.at(-1);
     const combined = previous ? [...previous, ...group] : group;
     if (previous && group.at(-1).end - group[0].start < minSeconds && combined.length <= maxWords * 2
-      && combined.map((item) => item.text).join(' ').length <= maxLineChars * 2) {
+      && cueColumns(combined) <= maxLineChars * 2) {
       merged[merged.length - 1] = combined;
     } else {
       merged.push(group);
@@ -122,7 +130,7 @@ export function groupCaptions(words, { maxWords = 8, maxLineChars = 39, minWords
   // A lone word reads as a fragment: it takes the last word of a longer phrase before it, unless that ends a sentence.
   for (let index = 1; index < merged.length; index += 1) {
     const previous = merged[index - 1];
-    if (merged[index].length === 1 && previous.length >= 3 && !/[.?!;:]["')\]]*$/.test(previous.at(-1).text)) {
+    if (merged[index].length === 1 && previous.length >= 3 && !PAUSES.test(previous.at(-1).text)) {
       merged[index] = [previous.pop(), ...merged[index]];
     }
   }
@@ -134,25 +142,23 @@ export function groupCaptions(words, { maxWords = 8, maxLineChars = 39, minWords
   }));
 }
 
-const ENDS = /[.?!]["')\]]*$/;
 /** Words a new caption may well begin with: a clause starts there. */
 const OPENERS = new Set(['and', 'or', 'but', 'so', 'with', 'when', 'where', 'while', 'who', 'which', 'that', 'because', 'if', 'then', 'to', 'for', 'from', 'in', 'on', 'at', 'of', 'before', 'after', 'until', 'than', 'as', 'by']);
-const cueText = (words) => words.map((word) => word.text).join(' ');
 
 /** Split one long sentence into parts of about the same length, each with `least` words or more, at commas and clauses. */
 function splitSentence(words, maxChars, least) {
-  const parts = Math.ceil(cueText(words).length / maxChars);
+  const parts = Math.ceil(cueColumns(words) / maxChars);
   for (let count = parts; count > 1 && count <= parts + 2; count += 1) {
-    const even = cueText(words).length / count;
+    const even = cueColumns(words) / count;
     const best = Array.from({ length: count + 1 }, () => new Array(words.length + 1).fill(null));
     best[0][0] = { cost: 0, from: 0 };
     for (let part = 1; part <= count; part += 1) {
       for (let end = least; end <= words.length; end += 1) {
         for (let from = 0; from <= end - least; from += 1) {
           const before = best[part - 1][from];
-          const { length } = cueText(words.slice(from, end));
+          const length = cueColumns(words.slice(from, end));
           if (!before || length > maxChars) continue;
-          const seam = end === words.length || /[,;:]["')\]]*$/.test(words[end - 1].text) ? 0
+          const seam = end === words.length || /[,;:，、；：]["')\]」』”]*$/.test(words[end - 1].text) ? 0
             : OPENERS.has(words[end].text.toLowerCase()) && !OPENERS.has(words[end - 1].text.toLowerCase()) ? 60 : 260;
           const cost = before.cost + ((length - even) / 4) ** 2 + seam;
           if (!best[part][end] || cost < best[part][end].cost) best[part][end] = { cost, from };
@@ -180,7 +186,7 @@ export function sentenceCaptions(words, { maxLineChars = 39, minWords = 3, maxPa
   }
   const groups = sentences.map((sentence) => [sentence]);
   const fits = (first, second) => first && second && second[0][0].start - first.at(-1).at(-1).end <= maxPause
-    && cueText([...first, ...second].flat()).length <= maxChars;
+    && cueColumns([...first, ...second].flat()) <= maxChars;
   // A list of short sentences, such as "Their name. Your brand.", is read as one.
   for (let index = 1; index < groups.length; index += 1) {
     const brief = (group) => group.every((sentence) => sentence.length <= minWords);

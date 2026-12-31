@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isCcgenStock } from './ccgen-env.mjs';
+import { narrationLanguage } from './voice-language.mjs';
 
 // Kokoro and Piper both phonemize with espeak-ng, which spells plain capitals
 // letter by letter in most positions. Spaced letters backfire: "A P I" turns
@@ -70,29 +71,31 @@ function loadDictionary(config, baseDir) {
   };
 }
 
-function termPattern(term) {
+function termPattern(term, flags = 'gi') {
   const boundary = /\w/.test(term.at(0) ?? '') && /\w/.test(term.at(-1) ?? '');
-  return new RegExp(boundary ? `\\b${escapePattern(term)}\\b` : escapePattern(term), 'gi');
+  return new RegExp(boundary ? `\\b${escapePattern(term)}\\b` : escapePattern(term), flags);
 }
 
-function replaceTerms(text, dictionary) {
+/** Speak each term as the dictionary says. Outside English a built-in term must be written as it is: Italian "ai" is a word. */
+function replaceTerms(text, dictionary, english) {
   return Object.entries(dictionary)
     .sort(([left], [right]) => right.length - left.length)
-    .reduce((value, [term, pronunciation]) => value.replace(termPattern(term), pronunciation), text);
+    .reduce((value, [term, pronunciation]) => value.replace(
+      termPattern(term, english || DEFAULT_PRONUNCIATIONS[term] !== pronunciation ? 'gi' : 'g'), pronunciation), text);
 }
 
-function readWrittenContacts(text, dictionary) {
+function readWrittenContacts(text, dictionary, english) {
   let end = 0;
   let result = '';
   for (const { 0: contact, index } of text.matchAll(WRITTEN_CONTACT)) {
-    result += replaceTerms(text.slice(end, index), dictionary);
+    result += replaceTerms(text.slice(end, index), dictionary, english);
     const custom = Object.keys(dictionary).find((term) => term.toLowerCase() === contact.toLowerCase());
     result += custom === undefined
-      ? contact.split(/([.@_+%-])/).map((part) => CONTACT_SYMBOLS[part] ?? replaceTerms(part, dictionary)).join('')
+      ? contact.split(/([.@_+%-])/).map((part) => CONTACT_SYMBOLS[part] ?? replaceTerms(part, dictionary, english)).join('')
       : dictionary[custom];
     end = index + contact.length;
   }
-  return result + replaceTerms(text.slice(end), dictionary);
+  return result + replaceTerms(text.slice(end), dictionary, english);
 }
 
 /** Speak abbreviation plurals: a word reading gets an s ("Jasons"), spelled letters end on a plural letter name. */
@@ -150,7 +153,7 @@ export function prepareNarration(text, config = {}, baseDir = process.cwd(), spo
   const normalized = speechSource.replace(/[\u2013\u2014]/g, ',').replace(/\s*,\s*/g, ', ');
   const dictionary = loadDictionary(config, baseDir);
   // espeak-ng drops the s of abbreviation plurals, so Kokoro and Piper hear them spelled; cloning models read "IDs" as written.
-  const contacts = readWrittenContacts(normalized, dictionary);
+  const contacts = readWrittenContacts(normalized, dictionary, narrationLanguage(config) === 'en');
   const spokenText = (config.engine === 'clone' || (config.engine === 'ccgen' && !isCcgenStock(config.ccgenVoice)) ? contacts : spellPlurals(contacts, dictionary)).replace(/\s+/g, ' ').trim();
   const warnings = lintNarration(speechSource, { ...config, baseDir });
   if (config.strictNarration && warnings.length) {

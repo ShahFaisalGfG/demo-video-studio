@@ -10,6 +10,7 @@ import ffmpeg from 'ffmpeg-static';
 import ffprobe from 'ffprobe-static';
 import { parseSrt, formatSrt, formatAss } from './lib/captions.mjs';
 import { editTimeline, retimeCues } from './lib/edit-timeline.mjs';
+import { frameRate } from './lib/encoder.mjs';
 import { mp4Layout } from './lib/mp4-boxes.mjs';
 import { applyRecordingPreset } from './lib/presets.mjs';
 import { stageLayout } from './lib/sharp-capture.mjs';
@@ -19,6 +20,7 @@ import { synthesize, disposeSynthesizer } from './lib/synthesize.mjs';
 import { systemPython } from './lib/python-venv.mjs';
 import { checkForUpdate, compareVersions, verifiedManifest, verifySignature } from './lib/update-check.mjs';
 import { updateSkill } from './update-skill.mjs';
+import { testMedia } from './media-test.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-release-test-'));
 const scripts = path.dirname(fileURLToPath(import.meta.url));
@@ -199,6 +201,16 @@ async function testSignedUpdates(workspace) {
     assert.deepEqual((await updateSkill(updateOptions)).updated, []);
     assert.ok(!served.slice(requests).some((url) => url.endsWith('.zip')), 'an up-to-date skill downloads no archive');
 
+    // A host whose folder is a link to another host's copy is updated through that copy, in the same run.
+    fs.writeFileSync(path.join(renamed, 'VERSION'), '1.8.0\n');
+    const cursorRoot = path.join(home, '.cursor', 'skills');
+    fs.mkdirSync(cursorRoot, { recursive: true });
+    const link = path.join(cursorRoot, 'demo-video-studio');
+    fs.symlinkSync(renamed, link, 'junction');
+    assert.deepEqual((await updateSkill(updateOptions)).updated.map((copy) => copy.host), ['claude']);
+    assert.ok(fs.lstatSync(link).isSymbolicLink() && fs.readFileSync(path.join(link, 'VERSION'), 'utf8').trim() === '9.0.0', 'the link stays and shows the new copy');
+    fs.unlinkSync(link);
+
     // Backups of another skill folder go to ~/.demo_video/backups/destination-<hash of its path>.
     const install = (...args) => execFileSync(process.execPath, [path.join(stage, 'scripts', 'install-skill.mjs'), ...args],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
@@ -270,6 +282,7 @@ try {
   const clean = path.join(root, "viewer's edited demo.mp4");
   const burned = path.join(root, "viewer's edited demo_subtitled.mp4");
   assert.ok(Math.abs(duration(clean) - 4.8) < 0.15);
+  assert.equal(frameRate(clean), '30/1', 'cut and faster, the video keeps its rate');
   assert.ok(Math.abs(duration(clean) - duration(burned)) < 0.06);
   assert.equal(streamHash(clean, 'a'), streamHash(burned, 'a'));
   assert.notEqual(streamHash(clean, 'v'), streamHash(burned, 'v'));
@@ -392,6 +405,7 @@ try {
   ].join('\n')], { stdio: 'inherit' });
 
   await testSignedUpdates(root);
+  await testMedia();
 
   const engine = ['kokoro', 'piper'].find((name) => process.argv.includes(`--with-${name}`)) ?? 'tiny-tts';
   const config = { engine, speed: 1 };
@@ -431,7 +445,18 @@ try {
   runScript('generate-narration.mjs', definition);
   assert.throws(() => runScript('generate-subtitles.mjs', offlineCaptions, definition), /Compile/);
   runScript('compile-video.mjs', definition, '--reuse-video', silent);
-  assert.ok(fs.existsSync(path.join(root, 'demo', 'output', 'offline.mp4')));
+  const finished = path.join(root, 'demo', 'output', 'offline.mp4');
+  assert.ok(fs.existsSync(finished));
+  assert.equal(frameRate(finished), frameRate(silent), 'the finished video keeps the rate of the recording');
+  // A video that fails its checks never takes the place of the one before it.
+  const empty = path.join(root, 'empty.mp4');
+  execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=white:size=640x360:rate=30:duration=8', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', empty]);
+  const accepted = fs.readFileSync(finished);
+  assert.throws(() => runScript('compile-video.mjs', definition, '--reuse-video', empty), /blank\/loading interval/);
+  assert.ok(fs.readFileSync(finished).equals(accepted) && fs.existsSync(path.join(root, 'demo', 'output', 'offline.rejected.mp4')));
+  fs.writeFileSync(path.join(root, 'unproven.recording.json'), JSON.stringify({ ...settings, quality: { ...settings.quality, requireEvidence: true } }));
+  runScript('generate-narration.mjs', path.join(root, 'unproven.recording.json'));
+  assert.throws(() => runScript('compile-video.mjs', path.join(root, 'unproven.recording.json'), '--reuse-video', silent), /no "evidence" entries/);
   runScript('generate-subtitles.mjs', offlineCaptions, definition);
   assert.match(fs.readFileSync(offlineCaptions, 'utf8'), /Open google\.com\. API stands for\s+application programming interface\./);
   const offlineWords = path.join(root, 'offline.words.json');

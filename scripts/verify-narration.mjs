@@ -25,7 +25,7 @@ import { kokoroLanguage, kokoroVenvDir } from './lib/kokoro-env.mjs';
 import { readDefinition } from './lib/presets.mjs';
 import { venvPython, venvReady } from './lib/python-venv.mjs';
 import { narrationFingerprint, withUserDefaults } from './lib/user-config.mjs';
-import { narrationLanguage } from './lib/voices.mjs';
+import { narrationLanguage } from './lib/voice-language.mjs';
 
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const VALUE_OPTIONS = new Set(['--video', '--srt', '--model', '--max-offset', '--report']);
@@ -49,7 +49,7 @@ function parseArguments(argv) {
   return options;
 }
 
-/** Narrated clips of a definition, refusing a manifest that no longer matches its definition. */
+/** Narrated clips of a definition with their settings, refusing a manifest that no longer matches its definition. */
 function loadClips(definitionPath, projectCache) {
   const name = path.basename(definitionPath).replace(/\.recording\.json$/, '');
   const manifestPath = path.join(projectCache, name, 'narration-manifest.json');
@@ -58,9 +58,12 @@ function loadClips(definitionPath, projectCache) {
   if (definitionHash !== narrationFingerprint(definitionPath)) {
     throw new Error(`Narration for ${definitionPath} is stale. Run generate-narration.mjs again.`);
   }
-  return manifest.filter((entry) => entry.narrated)
+  // The settings the clips were spoken with: a shared file, a preset, and the voice chosen among several count too.
+  const { narrationConfig } = JSON.parse(fs.readFileSync(path.join(projectCache, name, 'recording.resolved.json'), 'utf8'));
+  const clips = manifest.filter((entry) => entry.narrated)
     .map((entry, index) => ({ name: `${name}#${index}`, audio: entry.audioPath, text: entry.text, spoken: entry.spokenText,
       clone: entry.clone }));
+  return { film: false, configs: [narrationConfig], clips };
 }
 
 /** Narrated scenes of a film table with the recording each of them uses, and the sounds whose words the table gives. */
@@ -94,7 +97,7 @@ function filmScenes(file) {
 function readSources(files, projectCache) {
   const sources = files.map((file) => {
     const definition = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!definition.scenes) return { film: false, configs: [definition.narrationConfig], clips: loadClips(file, projectCache) };
+    if (!definition.scenes) return loadClips(file, projectCache);
     const scenes = filmScenes(file);
     return { film: true, configs: scenes.map((scene) => scene.config), clips: scenes.map((scene) => scene.clip) };
   });
@@ -120,20 +123,23 @@ function verify(options) {
   const cues = captions ? captions.map((cue) => ({ text: cue.text, start: cue.start }))
     : clips.map((clip) => ({ text: clip.text, start: null }));
   const { pythonBin } = ensureAlignEnv();
+  // Its own folder, because two parts of a video can be checked at the same time.
+  const exchange = fs.mkdtempSync(path.join(work, 'run-'));
+  process.once('exit', () => fs.rmSync(exchange, { recursive: true, force: true }));
   console.log(`[verify-narration] transcribing ${clips.length} clip(s)${options.video ? ' and the soundtrack' : ''} `
     + `with ${options.model}; the first run downloads the model.`);
   const report = runPython(pythonBin, 'verify-narration.py', {
-    path: path.join(work, 'request.json'),
+    path: path.join(exchange, 'request.json'),
     data: { model: options.model, language: languages[0], clips, video: options.video ? path.resolve(options.video) : null, cues,
       window: film && captions?.length ? [captions[0].start - 1, captions.at(-1).end + 1] : null, maxOffset: options.maxOffset, equivalents: Object.assign({}, ...configs.map((cfg) => cfg.asrEquivalents ?? {})) },
-  }, path.join(work, 'asr-report.json'), alignEnvironment());
+  }, path.join(exchange, 'asr-report.json'), alignEnvironment());
   if (options.noPhonemes) report.phonemes = 'skipped';
   else if (venvReady(kokoroVenvDir(), ['kokoro_onnx'])) {
     console.log('[verify-narration] words spelled alike but said differently (espeak-ng phonemes):');
     report.phonemes = runPython(venvPython(kokoroVenvDir()), 'narration-phonemes.py', {
-      path: path.join(work, 'phoneme-request.json'),
+      path: path.join(exchange, 'phoneme-request.json'),
       data: { lang: kokoroLanguage(configs[0]), lines: clips.map(({ name, spoken }) => ({ name, spoken })) },
-    }, path.join(work, 'phonemes.json'));
+    }, path.join(exchange, 'phonemes.json'));
   } else report.phonemes = 'unavailable: the Kokoro environment is not installed';
   // Cloned clips also carry the synthesis checks: a voice that drifted from the profile or a take that ran on fails too.
   report.voice = clips.filter((clip) => clip.clone).map(({ name, text, clone }) => ({ name, text, ...clone }));

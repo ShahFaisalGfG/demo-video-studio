@@ -8,6 +8,9 @@ from pathlib import Path
 
 from kokoro_onnx.tokenizer import Tokenizer
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from espeak_data import use_readable_data_path  # noqa: E402  (the isolated interpreter leaves this folder out)
+
 HETERONYMS = {
     "read", "reads", "lead", "leads", "live", "lives", "record", "records", "present", "presents", "content",
     "close", "closes", "use", "uses", "minute", "object", "objects", "project", "projects", "produce", "subject",
@@ -27,6 +30,8 @@ def main() -> None:
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8")
     request = json.loads(Path(args.lines).read_text(encoding="utf-8"))
+    report = Path(args.report).resolve()
+    use_readable_data_path()
     tokenizer = Tokenizer()
     found = []
     for line in request["lines"]:
@@ -37,7 +42,7 @@ def main() -> None:
                 context = " ".join(words[max(0, index - 2):index + 3])
                 found.append({"name": line["name"], "word": bare, "context": context,
                               "phonemes": tokenizer.phonemize(context, request["lang"])})
-    Path(args.report).write_text(json.dumps(found, indent=2, ensure_ascii=False), encoding="utf-8")
+    report.write_text(json.dumps(found, indent=2, ensure_ascii=False), encoding="utf-8")
     for item in found:
         print(f"{item['name']:<24} {item['word']:<10} {item['phonemes']:<36} | {item['context']}")
 

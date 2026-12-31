@@ -24,12 +24,21 @@ const pageHtml = '<label><input id="flag" type="checkbox">Enable</label>' +
   '<button id="go" onclick="fetch(\'/api\',{method:\'POST\'}).then(()=>' +
   'document.getElementById(\'status\').textContent=\'Done\')">Run</button><h1 id="status">Ready</h1>';
 const framedHtml = '<button id="inner" style="cursor:pointer">Framed</button>';
+/** A page of one color whose button comes late, with two elements of the same class. */
+const lateHtml = `<body style="margin:0;background:#c82828;height:720px"><p class="item" onclick="this.textContent='Chosen'">One</p><p class="item">Two</p>
+  <p id="state">Ready</p><script>setTimeout(() => document.body.insertAdjacentHTML('beforeend',
+  '<button id="late" onclick="document.getElementById(\\'state\\').textContent=\\'Done\\'">Late</button>'), 900)</script></body>`;
 const cursorHtml = `<body style="margin:0;background:#fff"><iframe id="frame" srcdoc='${framedHtml}'
   style="margin:120px 0 0 300px;width:240px;height:80px"></iframe></body>`;
 const server = http.createServer((request, response) => {
   if (request.url === '/cursor' || request.url === '/other') {
     response.writeHead(200, { 'Content-Type': 'text/html' });
     response.end(request.url === '/cursor' ? cursorHtml : '<body style="margin:0;background:#fff"><p>Other origin</p></body>');
+    return;
+  }
+  if (request.url === '/late') {
+    response.writeHead(200, { 'Content-Type': 'text/html' });
+    response.end(lateHtml);
     return;
   }
   if (request.url === '/v1/chat/completions' && request.method === 'POST') {
@@ -63,6 +72,30 @@ function runNode(args) {
   });
 }
 
+/** The recorder waits for a late element, takes the first of several where that is asked for, and keeps the colors of the page. */
+async function testRecorder(recordDefinition) {
+  const steps = [{ action: 'click', selector: '#late' }, { action: 'assert', selector: '#state', kind: 'text', text: 'Done' },
+    { action: 'click', selector: '.item', allowMultiple: true }, { action: 'assert', selector: 'p >> nth=0', kind: 'text', text: 'Chosen' }];
+  const definition = { url: `${selfTestUrl}/late`, viewport: { width: 1280, height: 720 }, steps };
+  const file = path.join(root, 'late.recording.json');
+  fs.writeFileSync(file, JSON.stringify(definition));
+  await runNode([path.join(scriptsDir, 'verify-steps.mjs'), file]);
+  const { video } = await recordDefinition(file, { outputDir: path.join(root, 'late'), clean: true });
+  const [stream] = JSON.parse(execFileSync(ffprobeStatic.path, ['-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=color_space,color_range',
+    '-of', 'json', video], { encoding: 'utf8' })).streams;
+  if (stream.color_space !== 'bt709' || stream.color_range !== 'tv') throw new Error(`The recording does not say how to read its colors: ${JSON.stringify(stream)}.`);
+  const color = [...execFileSync(ffmpegStatic, ['-v', 'error', '-ss', '0.5', '-i', video, '-frames:v', '1', '-vf',
+    'crop=8:8:iw-40:ih-40,scale=1:1:in_color_matrix=bt709:in_range=tv,format=rgb24', '-f', 'rawvideo', '-'])];
+  if (color.some((value, index) => Math.abs(value - [200, 40, 40][index]) > 6)) throw new Error(`The recording changed a color of the page from 200,40,40 to ${color}.`);
+
+  const refused = async (changed, reason) => {
+    const error = await recordDefinition({ ...definition, ...changed }, { outputDir: path.join(root, 'refused'), clean: true }).then(() => null, (problem) => problem);
+    if (!error || !reason.test(error.message)) throw new Error(`The recorder must refuse ${JSON.stringify(changed)}, and said: ${error?.message}`);
+  };
+  await refused({ steps: [{ action: 'click', selector: '.item' }] }, /matched 2 elements/);
+  await refused({ storageState: path.join(root, 'nobody.json') }, /nobody\.json/);
+}
+
 try {
   const definitionPath = path.join(root, 'self-test.recording.json');
   fs.writeFileSync(definitionPath, JSON.stringify({
@@ -89,6 +122,7 @@ try {
   if (corner.length < 3 || Math.max(corner[0], corner[1], corner[2]) > 60) {
     throw new Error('The human cursor recording lost its post-processed background.');
   }
+  await testRecorder(recordDefinition);
   const linearDefinition = { url: selfTestUrl, cursor: { motion: 'linear' },
     steps: Array.from({ length: 49 }, () => ({ action: 'hover', selector: '#go' })) };
   await recordDefinition(linearDefinition, { outputDir: path.join(root, 'linear') }).then(

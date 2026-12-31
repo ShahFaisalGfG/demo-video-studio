@@ -23,24 +23,27 @@ import {
 
 const DOWNLOAD_IDLE_MS = 60_000;
 
+/** Whether a host's copy is a link to a folder elsewhere. */
+function linked({ root, folder }) {
+  return fs.realpathSync(folder) !== path.join(fs.realpathSync(root), path.basename(folder));
+}
+
 /**
- * Each host's installed copy, once per real folder: demo-video-studio, or demo-video from releases before 1.7.1,
- * which the new installer moves to demo-video-studio. A legacy copy is found first, so a host that holds both is
- * reinstalled and loses the leftover.
+ * Each host's installed copy: demo-video-studio, or demo-video from releases before 1.7.1, which the new installer
+ * moves to demo-video-studio. A legacy copy is found first, so a host that holds both is reinstalled and loses the
+ * leftover. A host that only links to another host's folder is left out: updating that folder updates it too.
  */
 function installedCopies() {
-  const seen = new Set();
-  return Object.entries(skillHostRoots()).flatMap(([host, root]) => {
+  const copies = Object.entries(skillHostRoots()).flatMap(([host, root]) => {
     const folder = [LEGACY_SKILL_ID, SKILL_ID].map((id) => path.join(root, id))
       .find((candidate) => fs.existsSync(path.join(candidate, 'VERSION')));
     if (!folder) return [];
-    const real = fs.realpathSync(folder);
-    if (seen.has(real)) return [];
-    seen.add(real);
     const legacy = path.basename(folder) === LEGACY_SKILL_ID;
     // A legacy copy is replaced even at the same version, so it moves to the new name.
     return [{ host, root, folder, legacy, version: legacy ? '0.0.0' : readSkillVersion(folder) }];
   });
+  const owned = new Set(copies.filter((copy) => !copy.legacy && !linked(copy)).map((copy) => fs.realpathSync(copy.folder)));
+  return copies.filter((copy) => copy.legacy || !linked(copy) || !owned.has(fs.realpathSync(copy.folder)));
 }
 
 /** Remove all but the newest backup in a backup folder. */

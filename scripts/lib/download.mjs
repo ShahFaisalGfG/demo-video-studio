@@ -8,12 +8,25 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
+const ABANDONED_MS = 60 * 60 * 1000;
+
+/** Remove what stopped downloads of the same file left behind; one still growing belongs to another run. */
+function removeOldPartials(target) {
+  const folder = path.dirname(target);
+  for (const name of fs.readdirSync(folder)) {
+    if (!name.startsWith(`${path.basename(target)}.`) || !name.endsWith('.partial')) continue;
+    const file = path.join(folder, name);
+    if (Date.now() - fs.statSync(file).mtimeMs > ABANDONED_MS) fs.rmSync(file, { force: true });
+  }
+}
+
 /**
  * Stream `url` into `target`, checking its SHA-256 before the file takes its final name.
  * The download stops when no data arrives for `idleMs`; `label` names the download in errors.
  */
 export async function downloadVerified(url, target, { sha256, idleMs, label }) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
+  removeOldPartials(target);
   const partial = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.partial`;
   const controller = new AbortController();
   let idle = setTimeout(() => controller.abort(), idleMs);

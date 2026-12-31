@@ -19,7 +19,8 @@ import { CHECK_MODEL, SIZES, gigabytes, planSetup, runSetup } from './lib/setup.
 import { DEFAULT_ENGINE, disposeSynthesizer, ensurePiperVoice, synthesize, voiceLabel } from './lib/synthesize.mjs';
 import { USER_SETTINGS, describeUserConfig, readUserConfig, resetUserConfig, setUserConfig, userConfigFile, withUserDefaults,
 } from './lib/user-config.mjs';
-import { PROVIDERS, kokoroDownloadMb, listVoices, narrationLanguage, resolveVoice, sampleLine } from './lib/voices.mjs';
+import { narrationLanguage } from './lib/voice-language.mjs';
+import { PROVIDERS, kokoroDownloadMb, listVoices, resolveVoice, sampleLine } from './lib/voices.mjs';
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 /** How the user runs this script after setup. "$HOME" works in PowerShell and in Bash; "~" does not in every shell. */

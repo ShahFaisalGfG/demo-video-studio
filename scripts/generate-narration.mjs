@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { demoVideoHome, projectCacheDir } from './lib/npm-env.mjs';
 import { disposeSynthesizer, voiceLabel } from './lib/synthesize.mjs';
-import { cachedNarration } from './lib/narration-cache.mjs';
+import { cachedNarration, noteVoices } from './lib/narration-cache.mjs';
 import { prepareNarration } from './lib/narration-text.mjs';
 import { alignWords } from './lib/word-timings.mjs';
 import { selectVoice } from './lib/voice-selection.mjs';
@@ -118,6 +118,7 @@ if (voiceSelection.report) {
   console.log(`[${name}] selected voice ${voiceSelection.report.selected} ` +
     `(${voiceSelection.report.mode}${voiceSelection.report.cached ? ', cached' : ''}).`);
 }
+noteVoices(audioDir, [narrationCfg]);
 const bufferMs = narrationCfg.bufferMs ?? DEFAULT_BUFFER_MS;
 const actionOverheadMs = narrationCfg.actionOverheadMs ?? 400;
 const initialSilenceMs = Math.max(0, narrationCfg.initialSilenceMs ?? 0);
@@ -182,55 +183,58 @@ const manifest = initialSilenceMs > 0
 let clipIndex = 0;
 let reusedClips = 0;
 
-for (const [index, step] of def.steps.entries()) {
-  const entry = { action: step.action, narrated: false, leadSilenceMs: 0, trailSilenceMs: 0 };
-  if (step.chapter) entry.chapter = String(step.chapter).trim();
+try {
+  for (const [index, step] of def.steps.entries()) {
+    const entry = { action: step.action, narrated: false, leadSilenceMs: 0, trailSilenceMs: 0 };
+    if (step.chapter) entry.chapter = String(step.chapter).trim();
 
-  if (step.narration) {
-    const prepared = script[index];
-    const clipPath = path.join(audioDir, `step-${String(clipIndex).padStart(3, '0')}.wav`);
-    const audio = await cachedNarration(prepared.spokenText, clipPath, narrationCfg,
-      path.join(projectCache, 'narration-clips'));
-    const durationMs = audio.durationMs;
-    if (audio.cached) reusedClips++;
-    entry.engine = audio.engine;
-    entry.voice = voiceLabel(audio.engine, narrationCfg);
-    const requiredMs = durationMs + bufferMs;
+    if (step.narration) {
+      const prepared = script[index];
+      const clipPath = path.join(audioDir, `step-${String(clipIndex).padStart(3, '0')}.wav`);
+      const audio = await cachedNarration(prepared.spokenText, clipPath, narrationCfg,
+        path.join(projectCache, 'narration-clips'));
+      const durationMs = audio.durationMs;
+      if (audio.cached) reusedClips++;
+      entry.engine = audio.engine;
+      entry.voice = voiceLabel(audio.engine, narrationCfg);
+      const requiredMs = durationMs + bufferMs;
 
-    if (step.action === 'wait') {
-      step.ms = Math.max(step.ms ?? 1000, requiredMs);
-      entry.trailSilenceMs = step.ms - durationMs;
+      if (step.action === 'wait') {
+        step.ms = Math.max(step.ms ?? 1000, requiredMs);
+        entry.trailSilenceMs = step.ms - durationMs;
+      } else {
+        step.pauseAfter = Math.max(step.pauseAfter ?? DEFAULT_PAUSE_AFTER, requiredMs);
+        entry.leadSilenceMs = estimateActionMs(step);
+        entry.trailSilenceMs = step.pauseAfter - durationMs;
+      }
+
+      entry.narrated = true;
+      entry.audioPath = clipPath;
+      entry.durationMs = durationMs;
+      entry.text = prepared.displayText;
+      entry.spokenText = prepared.spokenText;
+      // Caption words timed from the engine's own word timings (Kokoro), in seconds from the clip start.
+      const words = alignWords(prepared.displayText, audio.words);
+      if (words) entry.words = words;
+      // Cloned narration keeps its voice-similarity and retake checks for verify-narration.mjs and the delivery report.
+      if (audio.clone) entry.clone = audio.clone;
+      clipIndex++;
     } else {
-      step.pauseAfter = Math.max(step.pauseAfter ?? DEFAULT_PAUSE_AFTER, requiredMs);
-      entry.leadSilenceMs = estimateActionMs(step);
-      entry.trailSilenceMs = step.pauseAfter - durationMs;
+      entry.leadSilenceMs = step.action === 'wait'
+        ? (step.ms ?? 1000)
+        : estimateActionMs(step) + (step.pauseAfter ?? DEFAULT_PAUSE_AFTER);
     }
 
-    entry.narrated = true;
-    entry.audioPath = clipPath;
-    entry.durationMs = durationMs;
-    entry.text = prepared.displayText;
-    entry.spokenText = prepared.spokenText;
-    // Caption words timed from the engine's own word timings (Kokoro), in seconds from the clip start.
-    const words = alignWords(prepared.displayText, audio.words);
-    if (words) entry.words = words;
-    // Cloned narration keeps its voice-similarity and retake checks for verify-narration.mjs and the delivery report.
-    if (audio.clone) entry.clone = audio.clone;
-    clipIndex++;
-  } else {
-    entry.leadSilenceMs = step.action === 'wait'
-      ? (step.ms ?? 1000)
-      : estimateActionMs(step) + (step.pauseAfter ?? DEFAULT_PAUSE_AFTER);
+    manifest.push(entry);
   }
-
-  manifest.push(entry);
+} finally {
+  // A clip that failed must not leave an engine running or its clips in the temporary folder.
+  await disposeSynthesizer();
 }
 
 if (finalSilenceMs > 0) {
   manifest.push({ action: 'final', narrated: false, leadSilenceMs: finalSilenceMs, trailSilenceMs: 0 });
 }
-
-await disposeSynthesizer();
 
 const voices = [...new Set(manifest.filter((entry) => entry.narrated).map((entry) => `${entry.engine}/${entry.voice}`))];
 if (voices.length > 1) {

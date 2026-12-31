@@ -71,16 +71,16 @@ function ensurePiperModel(voiceDir, pythonBin, voice) {
 
   fs.mkdirSync(voiceDir, { recursive: true });
   console.log(`[synthesize] downloading piper voice "${voice}" (one-time, ~60MB)...`);
-  runInstaller(pythonBin, ['-m', 'piper.download_voices', voice, '--download-dir', voiceDir],
+  runInstaller(pythonBin, ['-I', '-m', 'piper.download_voices', voice, '--download-dir', voiceDir],
     `The Piper voice "${voice}" did not download.`);
   return modelPath;
 }
 
 function synthesizeWithPiper(text, outPath, cfg = {}) {
   const { piperVoice = DEFAULT_PIPER_VOICE, piperModel, piperSpeaker } = cfg;
-  const { piperBin, pythonBin, venvDir } = ensurePiperEnv(cfg);
-  const voiceDir = path.join(path.dirname(venvDir), '.demovideo_voices');
-  const modelPath = piperModel || ensurePiperModel(voiceDir, pythonBin, piperVoice);
+  if (cfg.venvDir) console.warn('[synthesize] narrationConfig.venvDir is ignored: Piper always runs from ~/.demo_video.');
+  const { piperBin, pythonBin } = ensurePiperEnv();
+  const modelPath = piperModel || ensurePiperModel(piperVoiceDir(), pythonBin, piperVoice);
 
   const args = ['--model', modelPath, '--output_file', outPath,
     '--length-scale', String(1 / (cfg.speed ?? 1))];

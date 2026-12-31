@@ -19,6 +19,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
+import { concatList, refuseOverwrite, throughPartial } from './lib/media-files.mjs';
 import { findBlankSegments, formatTimestamp } from './lib/video-quality.mjs';
 
 const ffprobePath = ffprobeStatic.path;
@@ -36,10 +37,12 @@ for (const p of parts) {
   }
 }
 
+refuseOverwrite(outputPath, parts);
+
 function probe(file) {
   const raw = execFileSync(ffprobePath, [
     '-v', 'error',
-    '-show_entries', 'stream=codec_type,codec_name,width,height,sample_rate,channels',
+    '-show_entries', 'stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate,time_base,sample_rate,channels',
     '-of', 'json',
     file,
   ], { encoding: 'utf-8' });
@@ -53,7 +56,7 @@ const signatures = parts.map((p) => {
   return {
     file: p,
     key: JSON.stringify({
-      vCodec: video?.codec_name, w: video?.width, h: video?.height,
+      vCodec: video?.codec_name, w: video?.width, h: video?.height, pix: video?.pix_fmt, fps: video?.r_frame_rate, tb: video?.time_base,
       aCodec: audio?.codec_name, rate: audio?.sample_rate, ch: audio?.channels,
     }),
   };
@@ -61,36 +64,36 @@ const signatures = parts.map((p) => {
 
 const distinct = new Set(signatures.map((s) => s.key));
 if (distinct.size > 1) {
-  console.error('Parts do not share identical codec/resolution/audio parameters - a stream-copy concat would produce a broken or desynced file. Mismatch:');
+  console.error('Parts do not share identical codec/resolution/frame rate/audio parameters - a stream-copy concat would produce a broken or desynced file. Mismatch:');
   for (const s of signatures) console.error(`  ${s.file}: ${s.key}`);
   console.error('Check each part\'s recording.json for identical outputSize/chrome/background/viewport/cursor config, re-render whichever drifted, then retry.');
   process.exit(1);
 }
 
-const listPath = path.join(path.dirname(outputPath) || '.', `.concat-list-${process.pid}.txt`);
-const listContent = parts
-  .map((p) => `file '${path.resolve(p).replace(/\\/g, '/').replace(/'/g, "'\\''")}'`)
-  .join('\n');
-fs.writeFileSync(listPath, listContent);
+const folder = path.dirname(path.resolve(outputPath));
+fs.mkdirSync(folder, { recursive: true });
+const listPath = path.join(folder, `.concat-list-${process.pid}.txt`);
+fs.writeFileSync(listPath, concatList(parts));
 
 // The concat demuxer drops global tags, so the first part's comment (a cloned-voice label) is written back.
 const comment = JSON.parse(execFileSync(ffprobePath, ['-v', 'error', '-show_entries', 'format_tags=comment', '-of', 'json', parts[0]],
   { encoding: 'utf-8' })).format?.tags?.comment;
 
 try {
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  execFileSync(ffmpegPath, ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy',
-    ...(comment ? ['-metadata', `comment=${comment}`] : []), outputPath], { stdio: 'inherit' });
-  const blankSegments = findBlankSegments(outputPath, path.dirname(outputPath), { minimumMs: 2000 });
-  if (blankSegments.length) {
-    const summary = blankSegments
-      .map((segment) => `${formatTimestamp(segment.startMs)}-${formatTimestamp(segment.endMs)}`)
-      .join(', ');
-    throw new Error(
-      `Merged video contains ${blankSegments.length} blank/loading interval(s) of at least two seconds: ${summary}. ` +
-      'Trim leading loads in each part and split route-changing navigate steps into separate parts before delivery.',
-    );
-  }
+  await throughPartial(outputPath, (partial) => {
+    execFileSync(ffmpegPath, ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy',
+      ...(comment ? ['-metadata', `comment=${comment}`] : []), partial], { stdio: 'inherit' });
+    const blankSegments = findBlankSegments(partial, folder, { minimumMs: 2000 });
+    if (blankSegments.length) {
+      const summary = blankSegments
+        .map((segment) => `${formatTimestamp(segment.startMs)}-${formatTimestamp(segment.endMs)}`)
+        .join(', ');
+      throw new Error(
+        `Merged video contains ${blankSegments.length} blank/loading interval(s) of at least two seconds: ${summary}. ` +
+        'Trim leading loads in each part and split route-changing navigate steps into separate parts before delivery.',
+      );
+    }
+  });
   console.log(`merged ${parts.length} part(s) into ${outputPath}`);
 } finally {
   fs.rmSync(listPath, { force: true });

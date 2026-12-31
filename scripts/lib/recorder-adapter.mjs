@@ -5,6 +5,7 @@ import { hideCursor, recordPage, showCursor } from 'testreel';
 import { HumanCursor, POINTER_ACTIONS, boxCenter, cursorSettings } from './human-cursor.mjs';
 import { watchTestreelFailures } from './testreel-failures.mjs';
 import { applyRecordingPreset, readDefinition } from './presets.mjs';
+import { locatorText, resolveVars } from './variables.mjs';
 import { capturePathFor, renderStage, sharpCaptureBlocker, stageLayout, startCapture } from './sharp-capture.mjs';
 
 const RECORDING_FILES = new Set(['.webm', '.mp4', '.mkv', '.gif', '.png', '.json']);
@@ -19,24 +20,20 @@ function cleanOutput(outputDir) {
   }
 }
 
-export function resolveVars(value) {
-  if (typeof value !== 'string') return value;
-  return value.replace(/\$\{?([A-Z0-9_]+)\}?/g, (_, variable) => process.env[variable] ?? '');
-}
-
 function locator(page, selector) {
-  return page.locator(resolveVars(selector)).first();
+  return page.locator(locatorText(selector)).first();
 }
 
-async function prepareSelector(page, selector, step) {
-  const resolved = resolveVars(selector);
+/** Bring the one element a step works on into view. More than one match is a mistake unless the step has `allowMultiple`. */
+export async function prepareSelector(page, selector, step) {
+  const resolved = locatorText(selector);
   const matches = page.locator(resolved);
+  const target = matches.first();
+  await target.waitFor({ state: 'attached', timeout: step.timeout ?? 8000 });
   const count = await matches.count();
   if (!step.allowMultiple && count !== 1) {
     throw new Error(`selector ${JSON.stringify(resolved)} matched ${count} elements; expected exactly 1`);
   }
-  const target = matches.first();
-  await target.waitFor({ state: 'attached', timeout: step.timeout ?? 8000 });
   await target.scrollIntoViewIfNeeded();
   await target.waitFor({ state: 'visible', timeout: step.timeout ?? 8000 });
   return target;
@@ -45,7 +42,7 @@ async function prepareSelector(page, selector, step) {
 export async function assertStep(page, step) {
   const target = locator(page, step.selector);
   if (step.kind === 'count') {
-    const count = await page.locator(resolveVars(step.selector)).count();
+    const count = await page.locator(locatorText(step.selector)).count();
     if ((step.equals !== undefined && count !== step.equals) ||
         (step.min !== undefined && count < step.min) ||
         (step.max !== undefined && count > step.max)) {
@@ -126,7 +123,8 @@ function cursorMoves(steps = []) {
 async function executeStep(recorder, step, cursor) {
   const page = recorder.page;
   await waitBeforeStep(page, step);
-  const selector = step.selector ? resolveVars(step.selector) : null;
+  // testreel refuses a selector with several matches, so a step that allows them names the first one.
+  const selector = step.selector ? locatorText(step.selector) + (step.allowMultiple ? ' >> nth=0' : '') : null;
   if (cursor?.zoomOutPending) {
     cursor.zoomOutPending = false;
     await cursor.zoom(null, 1);
@@ -165,7 +163,7 @@ async function executeStep(recorder, step, cursor) {
       await locator(page, selector).selectOption(step.value);
       break;
     case 'upload': {
-      const visual = resolveVars(step.visualSelector ?? step.selector);
+      const visual = step.visualSelector ? locatorText(step.visualSelector) : selector;
       await prepareSelector(page, visual, step);
       if (cursor) await cursor.moveTo(locator(page, visual));
       await locator(page, selector).waitFor({ state: 'attached', timeout: step.timeout ?? 8000 });
@@ -237,11 +235,15 @@ export function contextOptions(definition, state) {
 
 /**
  * The sign-in state a recording starts from: the saved state, after the definition's off-camera setup steps when it has
- * any. Returns the state and the scroll position the setup ended at.
+ * any. Returns the state and the scroll position the setup ended at. A saved state that is not there is an error, since the
+ * recording would show the sign-in page.
  */
 export async function prepareState(browser, definition) {
   const candidate = definition.storageState ? path.resolve(resolveVars(definition.storageState)) : undefined;
-  const state = candidate && fs.existsSync(candidate) ? candidate : undefined;
+  if (candidate && !fs.existsSync(candidate)) {
+    throw new Error(`The saved sign-in ${candidate} does not exist. Create it, correct "storageState", or add "authRefresh", which signs in and saves it.`);
+  }
+  const state = candidate;
   if (!definition.setup) return { state, setupScroll: null };
   const setupContext = await browser.newContext(contextOptions(definition, state));
   try {
@@ -275,7 +277,7 @@ export async function openTarget(page, definition, setupScroll) {
   }
   if (setupScroll) await page.evaluate((position) => window.scrollTo(position.x, position.y), setupScroll);
   if (definition.waitForSelector) {
-    await page.locator(resolveVars(definition.waitForSelector)).first().waitFor({ state: 'visible', timeout: 10_000 });
+    await locator(page, definition.waitForSelector).waitFor({ state: 'visible', timeout: 10_000 });
   }
 }
 

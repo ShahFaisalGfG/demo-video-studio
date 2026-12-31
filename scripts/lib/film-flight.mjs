@@ -5,9 +5,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ICONS } from './flight-icons.mjs';
-import { VIEW, cameraAt, eyeOf, placeLights } from './flight-motion.mjs';
+import { cameraAt, eyeOf, placeLights, zoomOf } from './flight-motion.mjs';
 import { seededRandom } from './human-cursor.mjs';
 import { phraseTime } from './film-schedule.mjs';
+import { checkName, throughPartialSync } from './media-files.mjs';
 
 const COLORS = { space: '#0c1838', edge: '#02040b', line: '#e9b44c', text: '#fbeccb', name: '#e2b23c', dust: '#9db8ff' };
 const TIMES = { leadMs: 1300, flightMs: 1700, voiceMs: 1150, restMs: 850, readMs: 950, stepMs: 850, pullMs: 2700, tailMs: 700, meetMs: 1500 };
@@ -32,7 +33,11 @@ export function readFlight(file) {
     if (!light.steps?.length || light.steps.length > 5) fail(`the light "${light.id}" needs one to five steps.`);
     for (const step of light.steps) known(step.icon);
   }
+  const parts = new Set();
   for (const part of found.parts) {
+    // The name of a part is the name of its voice file.
+    if (parts.has(checkName(part.id, 'part').toLowerCase())) fail(`two parts are named "${part.id}".`);
+    parts.add(part.id.toLowerCase());
     if (!['gather', 'circle'].includes(part.show) && !found.lights.some((light) => light.id === part.show)) fail(`part ${part.id} shows "${part.show}", which is neither a light, "gather", nor "circle".`);
   }
   return { ...found, name: path.basename(file).replace(/\.flight\.json$/, '') };
@@ -73,7 +78,7 @@ export function planFlight(flight, voices, { size, fps, opening = null, holdMs =
     if (part.show === 'gather') {
       if (opening) {
         const distance = 6;
-        plan.window = { area: opening, height: 2 * distance * Math.tan((VIEW.fov * Math.PI) / 360), holdMs, turnAt: holdMs + times.pullMs * 0.42, turnMs: times.pullMs * 0.5 };
+        plan.window = { area: opening, height: (distance * size.height) / zoomOf(size), holdMs, turnAt: holdMs + times.pullMs * 0.42, turnMs: times.pullMs * 0.5 };
         fly({ kind: 'window', distance }, 0, 0);
         fly({ kind: 'wide' }, holdMs, times.pullMs);
       } else fly({ kind: 'wide' }, 0, 0);
@@ -200,7 +205,6 @@ export function writeWind(plan, file, seed = 7) {
   data.writeUInt16LE(1, 20); data.writeUInt16LE(2, 22); data.writeUInt32LE(rate, 24); data.writeUInt32LE(rate * 4, 28); data.writeUInt16LE(4, 32); data.writeUInt16LE(16, 34);
   data.write('data', 36); data.writeUInt32LE(sound.length * 2, 40);
   for (let index = 0; index < sound.length; index += 1) data.writeInt16LE(Math.round((sound[index] / peak) * 0.8 * 32767), 44 + index * 2);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, data);
+  throughPartialSync(file, (partial) => fs.writeFileSync(partial, data));
   return file;
 }

@@ -20,6 +20,7 @@ const { isFilm } = await import('./lib/film-capture.mjs');
 const { checkClip, checkTimeline } = await import('./lib/film-check.mjs');
 const { scheduleTake } = await import('./lib/film-schedule.mjs');
 const { clipNarration, readVoice, speakClip } = await import('./lib/film-voice.mjs');
+const { throughPartial } = await import('./lib/media-files.mjs');
 const { partDefinition, readFlight } = await import('./lib/film-flight.mjs');
 const { openFilmRenderer } = await import('./lib/film-render.mjs');
 const { readDefinition } = await import('./lib/presets.mjs');
@@ -67,7 +68,7 @@ const commands = {
     report(checkTimeline(timeline));
     const renderer = await openFilmRenderer(timeline.layout.size);
     try {
-      await renderer.clip(take, timeline, definition.film, output, { crf: 16, preset: 'medium' });
+      await throughPartial(output, (partial) => renderer.clip(take, timeline, definition.film, partial, { crf: 16, preset: 'medium' }));
     } finally {
       await renderer.close();
     }
@@ -125,6 +126,11 @@ const commands = {
     const built = await buildVideo(table, { only: listed(values.only), record: listed(values.record) });
     const warned = built.scenes.filter((scene) => scene.warnings.length);
     for (const scene of warned) console.warn(`[film] look at ${scene.id}: ${scene.warnings.join('; ')}`);
+    const failed = built.scenes.filter((scene) => scene.problems?.length).map((scene) => scene.id);
+    if (failed.length) {
+      console.error(`[film] the motion check failed for ${failed.join(', ')}`);
+      process.exitCode = 1;
+    }
     if (built.output) console.log(`[film] ${built.output} (${seconds(built.frames, built.fps)} s, ${built.scenes.length} scenes, ${built.words} timed words)`);
   },
 };

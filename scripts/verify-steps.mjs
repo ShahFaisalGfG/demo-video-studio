@@ -30,10 +30,13 @@ import path from 'node:path';
 import { browsersDir, demoVideoHome, projectCacheDir } from './lib/npm-env.mjs';
 import { definitionHash, readDefinition } from './lib/presets.mjs';
 import { takeBaseUrl } from './lib/base-url.mjs';
+import { locatorText, resolveVars } from './lib/variables.mjs';
 
 process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH ?? browsersDir(demoVideoHome());
 const { chromium } = await import('playwright');
 const { ensureAuthState } = await import('./lib/auth-refresh.mjs');
+// The recorder's own rules, so that what passes here also passes in a recording.
+const { assertStep, conditionMatches, contextOptions, openTarget, prepareSelector, prepareState, waitBeforeStep } = await import('./lib/recorder-adapter.mjs');
 
 takeBaseUrl();
 const inputPath = process.argv[2];
@@ -42,15 +45,13 @@ if (!inputPath) {
   process.exit(1);
 }
 
-function resolveVars(value) {
-  if (typeof value !== 'string') return value;
-  // ` >>> ` is film mode's step into a frame.
-  return value.replace(/\$\{?([A-Z0-9_]+)\}?/g, (_, v) => process.env[v] ?? '').replace(/\s*>>>\s*/g, ' >> internal:control=enter-frame >> ');
-}
-
 // A shared file and a preset fill the fields the definition leaves out, so every later step sees the same viewport and stage.
 const def = readDefinition(inputPath);
 const name = inputPath.split(/[\\/]/).pop().replace(/\.recording\.json$/, '');
+if (def.quality?.requireEvidence === true && !def.evidence?.length) {
+  console.error('quality.requireEvidence is true, but the definition has no "evidence" entries to check. Add some, or remove the setting.');
+  process.exit(1);
+}
 await ensureAuthState(def);
 
 // Static pre-flight: catch the "[role=\"button\"]:has-text(...)" bug before spending any
@@ -81,13 +82,13 @@ if (lintWarnings.length) {
 }
 
 const browser = await chromium.launch({ headless: true });
-const contextOptions = {};
-if (def.viewport) contextOptions.viewport = def.viewport;
-if (def.colorScheme) contextOptions.colorScheme = def.colorScheme;
-if (def.storageState) contextOptions.storageState = path.resolve(resolveVars(def.storageState));
-if (def.headers) contextOptions.extraHTTPHeaders = def.headers;
-const context = await browser.newContext(contextOptions);
-if (def.cookies?.length) await context.addCookies(def.cookies);
+const { state, setupScroll } = await prepareState(browser, def).catch(async (error) => {
+  await browser.close();
+  console.error(`The setup of the recording failed: ${error.message}`);
+  process.exit(1);
+});
+const context = await browser.newContext(contextOptions(def, state));
+if (!def.setup && def.cookies?.length) await context.addCookies(def.cookies);
 const page = await context.newPage();
 
 const issues = [];
@@ -121,43 +122,23 @@ function roleSelectorHint(sel) {
 }
 
 async function runStep(step, idx, label) {
-  const sel = step.selector ? resolveVars(step.selector) : undefined;
-  console.log(`[${label}#${idx}] ${step.action}${sel ? ` ${sel}` : ''}`);
+  let sel;
   try {
-    if (step.waitFor) {
-      if (step.waitFor === 'networkidle') {
-        await page.waitForLoadState('networkidle', { timeout: step.timeout ?? 5000 }).catch(() => {});
-      } else {
-        await page.locator(resolveVars(step.waitFor)).first().waitFor({ state: 'visible', timeout: step.timeout ?? 5000 });
-      }
-    }
+    sel = step.selector ? locatorText(step.selector) : undefined;
+    console.log(`[${label}#${idx}] ${step.action}${sel ? ` ${sel}` : ''}`);
+    await waitBeforeStep(page, step);
     if (sel && ['click', 'type', 'fill', 'clear', 'select', 'hover', 'zoom', 'check', 'uncheck', 'clickResponse',
       'point', 'camera', 'spotlight'].includes(step.action)) {
-      const locator = page.locator(sel).first();
-      await locator.waitFor({ state: 'attached', timeout: step.timeout ?? 8000 });
-      // demo-video patches testreel 0.2.0 to do this before selector actions. Mirror
-      // that behavior here so the dry run and final render use the same framing.
-      await locator.scrollIntoViewIfNeeded();
-      await locator.waitFor({ state: 'visible', timeout: step.timeout ?? 8000 });
+      await prepareSelector(page, step.selector, step);
     }
     switch (step.action) {
       case 'wait':
         // capped so a dry run stays fast; long enough to cover typical multi-second AI-latency waits.
         await page.waitForTimeout(Math.min(step.ms ?? 1000, 13000));
         break;
-      case 'click': {
-        // testreel's live click does NOT use .first() - an ambiguous selector is a hard
-        // "strict mode violation" there, not a silent first-match. Surface that here too,
-        // rather than only discovering it during the expensive live render.
-        const matchCount = await page.locator(sel).count().catch(() => 1);
-        if (matchCount > 1) {
-          issues.push(`[${label}#${idx}] selector matches ${matchCount} elements, not 1 - testreel's live click ` +
-            `will throw "strict mode violation" here (this dry run used .first() and kept going, which can hide ` +
-            'this). Likely a trigger/submit text collision or a class selector matching an ancestor - see reference.md.');
-        }
+      case 'click':
         await page.locator(sel).first().click({ timeout: step.timeout ?? 8000 });
         break;
-      }
       case 'clickResponse': {
         const responsePromise = page.waitForResponse(
           (response) => response.url().includes(resolveVars(step.urlPattern)) &&
@@ -183,9 +164,7 @@ async function runStep(step, idx, label) {
         const input = page.locator(sel).first();
         await input.waitFor({ state: 'attached', timeout: step.timeout ?? 8000 });
         if (step.visualSelector) {
-          const visual = page.locator(resolveVars(step.visualSelector)).first();
-          await visual.waitFor({ state: 'visible', timeout: step.timeout ?? 8000 });
-          await visual.scrollIntoViewIfNeeded();
+          await prepareSelector(page, step.visualSelector, step);
         }
         const files = Array.isArray(step.files)
           ? step.files.map(resolveVars)
@@ -199,47 +178,11 @@ async function runStep(step, idx, label) {
       case 'uncheck':
         await page.locator(sel).first().uncheck();
         break;
-      case 'assert': {
-        const locator = page.locator(sel).first();
-        if (step.kind === 'count') {
-          const count = await page.locator(sel).count();
-          if ((step.equals !== undefined && count !== step.equals) ||
-              (step.min !== undefined && count < step.min) ||
-              (step.max !== undefined && count > step.max)) {
-            throw new Error(`count ${count} failed expected bounds`);
-          }
-        } else if (step.kind === 'hidden') {
-          if (!(await locator.isHidden())) throw new Error('element is not hidden');
-        } else {
-          await locator.waitFor({ state: 'attached', timeout: step.timeout ?? 8000 });
-          if (step.kind === 'text') {
-            const actual = (await locator.innerText()).trim();
-            if (step.equals !== undefined ? actual !== resolveVars(step.equals) : !actual.includes(resolveVars(step.text ?? ''))) {
-              throw new Error(`text assertion failed; found ${JSON.stringify(actual)}`);
-            }
-          } else if (step.kind === 'visible' && !(await locator.isVisible())) throw new Error('element is not visible');
-          else if (step.kind === 'enabled' && !(await locator.isEnabled())) throw new Error('element is not enabled');
-          else if (step.kind === 'disabled' && await locator.isEnabled()) throw new Error('element is not disabled');
-          else if (step.kind === 'checked' && !(await locator.isChecked())) throw new Error('element is not checked');
-          else if (step.kind === 'unchecked' && await locator.isChecked()) throw new Error('element is checked');
-          else if (step.kind === 'value' && (await locator.inputValue()) !== resolveVars(step.value)) {
-            throw new Error('input value assertion failed');
-          }
-        }
+      case 'assert':
+        await assertStep(page, step);
         break;
-      }
       case 'if': {
-        const condition = step.condition;
-        const locator = page.locator(resolveVars(condition.selector)).first();
-        let matched = false;
-        if (condition.state === 'attached') matched = (await locator.count()) > 0;
-        else if (condition.state === 'checked') matched = await locator.isChecked().catch(() => false);
-        else if (condition.state === 'enabled') matched = await locator.isEnabled().catch(() => false);
-        else if (condition.state === 'text') {
-          matched = (await locator.innerText().catch(() => '')).includes(resolveVars(condition.text ?? ''));
-        } else matched = await locator.isVisible().catch(() => false);
-        if (condition.not) matched = !matched;
-        const nested = matched ? step.then : (step.else ?? []);
+        const nested = (await conditionMatches(page, step.condition) ? step.then : step.else) ?? [];
         for (let nestedIndex = 0; nestedIndex < nested.length; nestedIndex += 1) {
           await runStep(nested[nestedIndex], `${idx}.${nestedIndex}`, `${label}:if`);
         }
@@ -262,20 +205,20 @@ async function runStep(step, idx, label) {
         // live testreel behavior: catches+warns on networkidle timeout rather than failing the recording.
         await page.goto(resolveVars(step.url), { waitUntil: 'networkidle', timeout: 10000 }).catch(() => {});
         if (step.readySelector) {
-          await page.locator(resolveVars(step.readySelector)).first().waitFor({
+          await page.locator(locatorText(step.readySelector)).first().waitFor({
             state: 'visible', timeout: step.timeout ?? 10000,
           });
         }
         break;
       case 'waitForNetwork':
-        await page.waitForResponse((r) => r.url().includes(step.urlPattern), { timeout: step.timeout ?? 10000 }).catch((e) => {
+        await page.waitForResponse((r) => r.url().includes(resolveVars(step.urlPattern)), { timeout: step.timeout ?? 10000 }).catch((e) => {
           issues.push(`[${label}#${idx}] waitForNetwork '${step.urlPattern}' timed out: ${e.message} - see reference.md, this has no crash protection in the live render either; prefer a plain "wait" for fast/local calls.`);
         });
         break;
       case 'scroll': {
         if (step.to || sel) {
           // Film mode scrolls to an element, or inside a container.
-          const target = page.locator(step.to ? resolveVars(step.to) : sel).first();
+          const target = page.locator(step.to ? locatorText(step.to) : sel).first();
           await target.waitFor({ state: 'attached', timeout: step.timeout ?? 8000 });
           if (step.to) await target.scrollIntoViewIfNeeded();
           else await target.evaluate((element, by) => element.scrollBy(by), { left: step.x ?? 0, top: step.y ?? 0 });
@@ -302,7 +245,7 @@ async function runStep(step, idx, label) {
     }
     // Film mode waits for the result of every action before it takes the picture.
     if (def.motion === 'film' && step.readySelector && step.action !== 'navigate') {
-      await page.locator(resolveVars(step.readySelector)).first().waitFor({ state: 'visible', timeout: step.timeout ?? 20_000 });
+      await page.locator(locatorText(step.readySelector)).first().waitFor({ state: 'visible', timeout: step.timeout ?? 20_000 });
     }
   } catch (err) {
     issues.push(`[${label}#${idx}] FAILED action=${step.action} selector=${sel ?? ''}: ${err.message.split('\n')[0]}${roleSelectorHint(sel)}`);
@@ -317,7 +260,7 @@ async function checkFraming(step, idx, label) {
   if (!viewport) return;
   for (const raw of entries) {
     const config = typeof raw === 'string' ? { selector: raw } : raw;
-    const selector = resolveVars(config.selector);
+    const selector = locatorText(config.selector);
     const minVisibleRatio = config.minVisibleRatio ?? 0.85;
     try {
       const box = await page.locator(selector).first().boundingBox();
@@ -341,17 +284,7 @@ async function checkFraming(step, idx, label) {
   }
 }
 
-if (def.setup) {
-  await page.goto(resolveVars(def.setup.url), { waitUntil: 'networkidle', timeout: 15000 });
-  for (let i = 0; i < def.setup.steps.length; i++) await runStep(def.setup.steps[i], i, 'setup');
-}
-
-// 'networkidle' never resolves on pages with ongoing polling/diagnostics - 'load' + a fixed settle is more robust.
-await page.goto(resolveVars(def.url), { waitUntil: 'load', timeout: 15000 }).catch((e) => issues.push(`initial navigate: ${e.message}`));
-if (def.waitForSelector) {
-  await page.locator(resolveVars(def.waitForSelector)).first().waitFor({ state: 'visible', timeout: 10000 })
-    .catch((e) => issues.push(`initial waitForSelector: ${e.message.split('\n')[0]}`));
-}
+await openTarget(page, def, setupScroll).catch((error) => issues.push(`opening the page: FAILED ${error.message.split('\n')[0]}`));
 await page.waitForTimeout(1500);
 for (const [index, step] of (def.film?.before ?? []).entries()) {
   await runStep(step, index, 'before');
@@ -377,7 +310,7 @@ async function checkCoverage(label) {
 
 const evidenceResults = [];
 async function captureEvidence(entry, evidenceIndex) {
-  const selector = resolveVars(entry.selector);
+  const selector = locatorText(entry.selector);
   const locator = page.locator(selector);
   const count = await locator.count();
   let passed = count >= (entry.minCount ?? 1) && (entry.maxCount === undefined || count <= entry.maxCount);
@@ -426,7 +359,7 @@ if (def.evidence?.length) {
       evidenceResults.push({
         index: evidenceIndex,
         name: missing.name,
-        selector: resolveVars(missing.selector),
+        selector: missing.selector,
         passed: false,
         detail: `afterStep ${JSON.stringify(missing.afterStep)} was never reached`,
         screenshotPath: null,

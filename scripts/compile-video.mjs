@@ -24,11 +24,13 @@ import ffprobeStatic from 'ffprobe-static';
 import { isCcgenStock } from './lib/ccgen-env.mjs';
 import { demoVideoHome, projectCacheDir, browsersDir } from './lib/npm-env.mjs';
 import { detectLeadingLoadingMs, findBlankSegments, formatTimestamp } from './lib/video-quality.mjs';
-import { selectEncoder } from './lib/encoder.mjs';
+import { colorArgs, frameRate, selectEncoder } from './lib/encoder.mjs';
 import { masterAudio } from './lib/audio-mastering.mjs';
 import { ensureDeglitchEnv } from './lib/desktop-venv.mjs';
 import { watchTestreelFailures } from './lib/testreel-failures.mjs';
 import { takeBaseUrl } from './lib/base-url.mjs';
+import { concatList, partialPath } from './lib/media-files.mjs';
+import { resolveVars } from './lib/variables.mjs';
 import { definitionHash } from './lib/presets.mjs';
 import { narrationFingerprint } from './lib/user-config.mjs';
 
@@ -74,6 +76,9 @@ if (filmMode && reuseVideoPath) {
   throw new Error('--reuse-video is not for film mode: it keeps the take by itself and fits the picture to the new voice.');
 }
 if (resolvedDef.quality?.requireEvidence === true) {
+  if (!resolvedDef.evidence?.length) {
+    throw new Error('quality.requireEvidence is true, but the definition has no "evidence" entries to check. Add some, or remove the setting.');
+  }
   const reportPath = path.join(cacheDir, 'evidence-report.json');
   if (!fs.existsSync(reportPath)) {
     throw new Error(`Evidence is required but ${reportPath} is missing. Run verify-steps.mjs first.`);
@@ -183,11 +188,6 @@ function removeCaptureGlitches(source) {
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim().split('\n').at(-1));
   console.log(`[${name}] replaced ${stats.replaced} glitch frame(s) of ${stats.frames}.`);
   return output;
-}
-
-function resolveVars(value) {
-  if (typeof value !== 'string') return value;
-  return value.replace(/\$\{?([A-Z0-9_]+)\}?/g, (_, variable) => process.env[variable] ?? '');
 }
 
 // Preflight checks the target URL before
@@ -334,7 +334,7 @@ for (const entry of manifest) {
 }
 
 const listFile = path.join(cacheDir, 'concat-list.txt');
-fs.writeFileSync(listFile, concatEntries.map((f) => `file '${path.resolve(f)}'`).join('\n'));
+fs.writeFileSync(listFile, concatList(concatEntries));
 
 const trackPath = path.join(cacheDir, 'narration-track.wav');
 execFileSync(ffmpegPath, [
@@ -357,9 +357,11 @@ const finalTrackPath = audioMasteringEnabled ? masteredTrackPath : trackPath;
 // finishes its initial navigation. testreel waits for the page before executing step 1, but
 // those earlier blank/spinner frames remain in the raw video unless the pipeline removes
 // them here. Detection uses central-region edge density rather than pixel color, so it works
-// for both light and dark applications.
+// for both light and dark applications. A sharp capture (Matroska) starts once the page is ready and has no such frames,
+// so a page that opens almost empty is not taken for one that still loads.
 const qualityCfg = resolvedDef.quality ?? {};
-const trimLeadingLoading = !filmMode && qualityCfg.trimLeadingLoading !== false;
+const readyAtStart = path.extname(videoPath).toLowerCase() === '.mkv';
+const trimLeadingLoading = !filmMode && (qualityCfg.trimLeadingLoading ?? !readyAtStart) !== false;
 const explicitTrimMs = qualityCfg.trimLeadingMs;
 if (explicitTrimMs !== undefined && (!Number.isFinite(explicitTrimMs) || explicitTrimMs < 0)) {
   throw new Error('quality.trimLeadingMs must be a non-negative number when supplied.');
@@ -401,6 +403,8 @@ const audioPadSec = ((targetMs - audioMs) / 1000).toFixed(3);
 
 fs.mkdirSync('demo/output', { recursive: true });
 const outPath = path.join('demo', 'output', `${name}.mp4`);
+// The video gets its name after the checks below, so a rejected one never stands where a good one is expected.
+const partial = partialPath(outPath);
 const encoder = selectEncoder(resolvedDef.quality?.encoder ?? 'auto');
 console.log(`[${name}] final encoder: ${encoder.name}`);
 const outputScale = resolvedDef.outputSize
@@ -416,56 +420,65 @@ execFileSync(ffmpegPath, [
   '-i', videoPath,
   '-i', finalTrackPath,
   '-filter_complex',
-  `[0:v]trim=start=${(detectedVideoTrimMs / 1000).toFixed(3)},setpts=PTS-STARTPTS,` +
+  `[0:v]trim=start=${(detectedVideoTrimMs / 1000).toFixed(3)},setpts=PTS-STARTPTS,fps=${frameRate(videoPath)},` +
   `tpad=stop_mode=clone:stop_duration=${videoPadSec}${outputScale}[v];` +
   `[1:a]atrim=start=${(audioTrimMs / 1000).toFixed(3)},asetpts=PTS-STARTPTS,` +
   `apad=pad_dur=${audioPadSec}[a]`,
   '-map', '[v]', '-map', '[a]',
-  ...encoder.args, '-pix_fmt', 'yuv420p',
+  ...encoder.args, '-pix_fmt', 'yuv420p', ...colorArgs(videoPath),
   '-c:a', 'aac', '-b:a', '192k', ...disclosure, '-movflags', '+faststart',
-  '-y', outPath,
-], { stdio: 'ignore' });
+  '-y', partial,
+], { stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 1 << 28 });
+
+/** Keep a rejected video for a look under a name of its own, and end the run. */
+function reject(message) {
+  const rejected = path.join('demo', 'output', `${name}.rejected.mp4`);
+  fs.renameSync(partial, rejected);
+  console.error(`[${name}] ✘ ${message} The rejected video is ${rejected}.`);
+  process.exit(1);
+}
+
+/** Run one check script on the finished video; its report names the video by its final path. */
+function check(script, args, report = null) {
+  try {
+    execFileSync(process.execPath, [fileURLToPath(new URL(`./${script}`, import.meta.url)), partial, ...args], { stdio: 'inherit' });
+  } catch {
+    reject(`${script} did not pass; see its messages above.`);
+  }
+  if (report) fs.writeFileSync(report, JSON.stringify({ ...JSON.parse(fs.readFileSync(report, 'utf8')), video: path.resolve(outPath) }, null, 2));
+}
 
 const allowedInternalBlankMs = qualityCfg.allowedInternalBlankMs ?? 2000;
-const blankSegments = findBlankSegments(outPath, cacheDir, { minimumMs: allowedInternalBlankMs });
+const blankSegments = findBlankSegments(partial, cacheDir, { minimumMs: allowedInternalBlankMs });
 if (blankSegments.length) {
   const summary = blankSegments
     .map((segment) => `${formatTimestamp(segment.startMs)}-${formatTimestamp(segment.endMs)}`)
     .join(', ');
-  console.error(
-    `[${name}] ✘ video contains ${blankSegments.length} blank/loading interval(s) at least ` +
-    `${allowedInternalBlankMs}ms long: ${summary}. Split route-changing navigate steps into ` +
-    'separate recording parts or fix the readiness/framing steps before delivery.',
-  );
-  process.exit(1);
+  reject(`the video contains ${blankSegments.length} blank/loading interval(s) at least `
+    + `${allowedInternalBlankMs}ms long: ${summary}. Split route-changing navigate steps into `
+    + 'separate recording parts or fix the readiness/framing steps before delivery.');
 }
 
 if (qualityCfg.visualEvidence) {
   const visualEvidencePath = path.resolve(path.dirname(path.resolve(inputPath)), qualityCfg.visualEvidence);
   const visualEvidenceReport = path.join(cacheDir, 'visual-evidence-report.json');
-  const visualVerifier = fileURLToPath(new URL('./verify-visual-evidence.mjs', import.meta.url));
-  execFileSync(process.execPath, [visualVerifier, outPath, visualEvidencePath, visualEvidenceReport], {
-    stdio: 'inherit',
-  });
+  check('verify-visual-evidence.mjs', [visualEvidencePath, visualEvidenceReport], visualEvidenceReport);
 }
 
 if (qualityCfg.semanticEvidence) {
   const semanticEvidencePath = path.resolve(path.dirname(path.resolve(inputPath)), qualityCfg.semanticEvidence);
   const semanticReport = path.join(cacheDir, 'semantic-evidence-report.json');
-  const semanticVerifier = fileURLToPath(new URL('./verify-semantic-evidence.mjs', import.meta.url));
-  execFileSync(process.execPath, [semanticVerifier, outPath, semanticEvidencePath, semanticReport], {
-    stdio: 'inherit',
-  });
+  check('verify-semantic-evidence.mjs', [semanticEvidencePath, semanticReport], semanticReport);
 }
 
 if (qualityCfg.pacingAnalysis === true) {
   const pacingReport = path.join(cacheDir, 'pacing-report.json');
-  const pacingAnalyzer = fileURLToPath(new URL('./analyze-pacing.mjs', import.meta.url));
-  const pacingArgs = [pacingAnalyzer, outPath, '', pacingReport];
+  const pacingArgs = ['', pacingReport];
   if (qualityCfg.pacingSampleSeconds) pacingArgs.push('--sample-seconds', String(qualityCfg.pacingSampleSeconds));
   if (qualityCfg.maxStaticSeconds) pacingArgs.push('--max-static-seconds', String(qualityCfg.maxStaticSeconds));
-  execFileSync(process.execPath, pacingArgs, { stdio: 'inherit' });
+  check('analyze-pacing.mjs', pacingArgs);
 }
+fs.renameSync(partial, outPath);
 
 if (recordedFresh && visualCachePath) {
   visualCachePath = visualCachePath.replace(/\.(mkv|mp4)$/, '') + path.extname(videoPath);

@@ -142,16 +142,18 @@ class Engine:
     def _load_qwen3_tts(self) -> None:
         import torch
         from qwen_tts import Qwen3TTSModel
+        from qwen_tts.inference.qwen3_tts_model import VoiceClonePromptItem
         folder = fetch(*REPOS["qwen3-tts"][0], self.models_dir)
         cuda = self.device == "cuda"
         self.model = Qwen3TTSModel.from_pretrained(folder, device_map="cuda:0" if cuda else "cpu",
                                                    dtype=torch.bfloat16 if cuda else torch.float32)
-        cached = os.path.join(self.cache, "prompt.pt")
+        # Plain values, which torch reads without running code: a voice folder can come from someone else.
+        cached = os.path.join(self.cache, "prompt-values.pt")
         if os.path.exists(cached):
-            self.prompt = torch.load(cached, weights_only=False)
+            self.prompt = [VoiceClonePromptItem(**item) for item in torch.load(cached, weights_only=True)]
         else:
             self.prompt = self.model.create_voice_clone_prompt(ref_audio=self.reference, ref_text=self.transcript)
-            torch.save(self.prompt, cached)
+            torch.save([vars(item) for item in self.prompt], cached)
 
     def _load_neutts_air(self) -> None:
         import torch
@@ -194,7 +196,7 @@ class Engine:
         self.model.to(self.device)
         cached = os.path.join(self.cache, "conditioning.pt")
         if os.path.exists(cached):
-            self.latent, self.embedding = torch.load(cached, weights_only=False)
+            self.latent, self.embedding = torch.load(cached, weights_only=True)
         else:
             self.latent, self.embedding = self.model.get_conditioning_latents(audio_path=[self.reference])
             torch.save((self.latent, self.embedding), cached)

@@ -14,18 +14,50 @@ def format_time(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{whole_seconds:02d},{remainder:03d}"
 
 
+# Chinese and Japanese write no spaces: a word there is one character with the marks that follow it.
+UNSPACED = "\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef"
+CLOSING = "\u3001\u3002\u300d\u300f\u3011\uff01\uff09\uff0c\uff1a\uff1b\uff1f\u30fc"
+
+
+def split_words(text: str) -> list[str]:
+    """The words of a text in any script."""
+    pieces = []
+    for token in text.split():
+        pieces += re.findall(f"[{UNSPACED}][{CLOSING}]*|[^{UNSPACED}]+[{CLOSING}]*", token)
+    return pieces
+
+
+def join_words(words: list[str]) -> str:
+    """Words put together again, with a space only where the script writes one."""
+    text = ""
+    for word in words:
+        unspaced = text and re.match(f"[{UNSPACED}]", text[-1]) and re.match(f"[{UNSPACED}]", word)
+        text += word if not text or unspaced else " " + word
+    return text
+
+
+def width(text: str) -> int:
+    """Columns of a text; a Chinese or Japanese character takes the room of two letters."""
+    return len(text) + len(re.findall(f"[{UNSPACED}]", text))
+
+
 def wrap(words: list[str], max_line_chars: int) -> str:
-    text = " ".join(words)
-    if len(text) <= max_line_chars:
+    text = join_words(words)
+    if width(text) <= max_line_chars:
         return text
     best: tuple[int, str, str] | None = None
     for split in range(1, len(words)):
-        first = " ".join(words[:split])
-        second = " ".join(words[split:])
-        score = max(len(first), len(second)) * 10 + abs(len(first) - len(second))
+        first = join_words(words[:split])
+        second = join_words(words[split:])
+        score = max(width(first), width(second)) * 10 + abs(width(first) - width(second))
         if best is None or score < best[0]:
             best = (score, first, second)
     return f"{best[1]}\n{best[2]}" if best else text
+
+
+def count_words(words: list[dict]) -> float:
+    """Words of a caption, where a Chinese or Japanese character counts as half a word."""
+    return sum(0.5 if re.match(f"[{UNSPACED}]", item["word"]) else 1 for item in words)
 
 
 def group_words(words: list[dict], max_words: int, max_line_chars: int) -> list[dict]:
@@ -33,13 +65,13 @@ def group_words(words: list[dict], max_words: int, max_line_chars: int) -> list[
     current: list[dict] = []
     for word in words:
         candidate = current + [word]
-        candidate_text = " ".join(item["word"] for item in candidate)
-        if current and (len(candidate) > max_words or len(candidate_text) > max_line_chars * 2):
+        candidate_text = join_words([item["word"] for item in candidate])
+        if current and (count_words(candidate) > max_words or width(candidate_text) > max_line_chars * 2):
             cues.append({"words": current})
             current = [word]
         else:
             current = candidate
-        if len(current) >= 4 and current[-1]["word"].endswith((".", "?", "!", ";", ":")):
+        if len(current) >= 4 and current[-1]["word"].endswith((".", "?", "!", ";", ":", "\u3002", "\uff1f", "\uff01")):
             cues.append({"words": current})
             current = []
     if current:
@@ -49,7 +81,7 @@ def group_words(words: list[dict], max_words: int, max_line_chars: int) -> list[
         duration = cue["words"][-1]["end"] - cue["words"][0]["start"]
         if duration < 0.65 and merged:
             combined = merged[-1]["words"] + cue["words"]
-            if len(combined) <= max_words * 2 and len(" ".join(item["word"] for item in combined)) <= max_line_chars * 2:
+            if count_words(combined) <= max_words * 2 and width(join_words([item["word"] for item in combined])) <= max_line_chars * 2:
                 merged[-1]["words"] = combined
                 continue
         merged.append(cue)
@@ -85,7 +117,22 @@ def parse_srt(path: str) -> list[dict]:
 
 
 def normalized(value: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", value.lower())
+    """Letters and digits of any script, in lower case."""
+    return re.sub(r"[\W_]", "", value.lower())
+
+
+def same_word(left: str, right: str) -> bool:
+    """Whether two words are the same; marks without a letter or digit match nothing."""
+    return normalized(left) == normalized(right) != ""
+
+
+def cue_times(cues: list[dict]) -> list[tuple[float, float]]:
+    """Start and end of every caption: in order, none empty, and none reaching into the next one."""
+    starts: list[float] = []
+    for cue in cues:
+        starts.append(max(cue["words"][0]["start"], starts[-1] + 0.05 if starts else 0.0))
+    return [(start, min(max(cue["words"][-1]["end"], start + 0.05), following))
+            for cue, start, following in zip(cues, starts, [*starts[1:], float("inf")])]
 
 
 def join_spelled_addresses(source: list[str], detected: list[dict]) -> list[dict]:
@@ -124,14 +171,14 @@ def lcs_anchors(source: list[str], detected: list[dict]) -> list[tuple[int, dict
     table = [[0] * cols for _ in range(rows)]
     for i in range(1, rows):
         for j in range(1, cols):
-            if normalized(source[i - 1]) == normalized(detected[j - 1]["word"]):
+            if same_word(source[i - 1], detected[j - 1]["word"]):
                 table[i][j] = table[i - 1][j - 1] + 1
             else:
                 table[i][j] = max(table[i - 1][j], table[i][j - 1])
     anchors = []
     i, j = len(source), len(detected)
     while i and j:
-        if normalized(source[i - 1]) == normalized(detected[j - 1]["word"]):
+        if same_word(source[i - 1], detected[j - 1]["word"]):
             anchors.append((i - 1, detected[j - 1]))
             i -= 1
             j -= 1
@@ -145,7 +192,7 @@ def lcs_anchors(source: list[str], detected: list[dict]) -> list[tuple[int, dict
 def source_words(source_cues: list[dict], detected_words: list[dict]) -> list[dict]:
     aligned = []
     for cue in source_cues:
-        words = cue["text"].split()
+        words = split_words(cue["text"])
         detected = [
             word for word in detected_words
             if word["end"] >= cue["start"] - 0.2 and word["start"] <= cue["end"] + 0.2
@@ -177,14 +224,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Generate word-timestamped closed captions with faster-whisper.")
     parser.add_argument("input")
     parser.add_argument("output")
-    parser.add_argument("--model", default="tiny.en")
+    parser.add_argument("--model", help="faster-whisper model; tiny.en for English, else tiny, unless given.")
     parser.add_argument("--language", default="en")
     parser.add_argument("--max-words", type=int, default=8)
     parser.add_argument("--max-line-chars", type=int, default=39)
     parser.add_argument("--source-srt", help="Approved transcript text to align against detected word timestamps.")
     args = parser.parse_args()
 
-    model = WhisperModel(args.model, device="cpu", compute_type="int8")
+    model = WhisperModel(args.model or ("tiny.en" if args.language == "en" else "tiny"), device="cpu", compute_type="int8")
     segments, transcription = model.transcribe(
         args.input,
         language=args.language,
@@ -213,12 +260,9 @@ def main() -> None:
         ):
             cues[index]["words"].insert(0, cues[index - 1]["words"].pop())
     blocks = []
-    for index, cue in enumerate(cues, start=1):
-        cue_words = cue["words"]
-        text = wrap([item["word"] for item in cue_words], args.max_line_chars)
-        blocks.append(
-            f"{index}\n{format_time(cue_words[0]['start'])} --> {format_time(cue_words[-1]['end'])}\n{text}"
-        )
+    for index, (cue, (start, end)) in enumerate(zip(cues, cue_times(cues)), start=1):
+        text = wrap([item["word"] for item in cue["words"]], args.max_line_chars)
+        blocks.append(f"{index}\n{format_time(start)} --> {format_time(end)}\n{text}")
     Path(args.output).write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
     # Word times beside the captions, as generate-subtitles.mjs writes them, for word-highlight captions.
     words_path = Path(re.sub(r"\.(srt|vtt|ass)$", "", args.output, flags=re.I) + ".words.json")

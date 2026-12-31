@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
+import { COLOR_ARGS, TO_BT709 } from './encoder.mjs';
 
 export const CAPTURE_FPS = 30;
 const INTERMEDIATE_ARGS = ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12', '-pix_fmt', 'yuv420p'];
@@ -146,13 +147,13 @@ export async function startCapture(context, page, layout, stagePng, outputPath) 
   let queue = Promise.resolve();
 
   const startEncoder = () => {
-    const filter = `[0:v]scale=${content.width}:${content.height}:flags=lanczos,`
+    const filter = `[0:v]scale=${content.width}:${content.height}:flags=lanczos:${TO_BT709},format=yuv444p,`
       + `pad=${output.width}:${output.height}:${content.x}:${content.y}:color=black[page];`
-      + '[page][1:v]overlay=0:0:shortest=1:format=auto,format=yuv420p[v]';
+      + `[1:v]scale=${TO_BT709},format=yuva444p[stage];[page][stage]overlay=0:0:shortest=1:format=yuv444,format=yuv420p[v]`;
     encoder = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y',
       '-f', 'image2pipe', '-framerate', String(CAPTURE_FPS), '-c:v', 'png', '-i', '-',
       '-loop', '1', '-framerate', String(CAPTURE_FPS), '-i', stagePng,
-      '-filter_complex', filter, '-map', '[v]', ...INTERMEDIATE_ARGS, '-r', String(CAPTURE_FPS), outputPath],
+      '-filter_complex', filter, '-map', '[v]', ...INTERMEDIATE_ARGS, ...COLOR_ARGS, '-r', String(CAPTURE_FPS), outputPath],
     { stdio: ['pipe', 'ignore', 'pipe'] });
     let stderr = '';
     encoder.stderr.on('data', (chunk) => { stderr += chunk; });

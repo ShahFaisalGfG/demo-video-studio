@@ -141,7 +141,7 @@ export function ensureCloneEnv(name) {
     // PyTorch comes first from its own index so the engine packages reuse it instead of pulling another build.
     const python = ensureVenv(venvDir, { imports: ['torch'], purpose: spec.purpose, maxMinor: spec.maxMinor,
       packages: [...TORCH, '--index-url', gpu ? 'https://download.pytorch.org/whl/cu128' : 'https://download.pytorch.org/whl/cpu'] });
-    runInstaller(python, ['-m', 'pip', 'install', '--quiet', '--disable-pip-version-check',
+    runInstaller(python, ['-I', '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check',
       ...(model.extraIndex ? ['--extra-index-url', model.extraIndex] : []), ...spec.packages], `${model.label} did not install.`);
   }
   return ensureVenv(venvDir, spec);

@@ -7,10 +7,6 @@ const DEFAULT_FPS = 4;
 const DEFAULT_CONTENT_EDGE_AVERAGE = 1.5;
 const DEFAULT_BLANK_EDGE_AVERAGE = 0.15;
 
-function filterPath(file) {
-  return path.resolve(file).replace(/\\/g, '/').replace(/^([A-Za-z]):/, '$1\\:').replace(/'/g, "\\'");
-}
-
 function parseStats(raw) {
   const records = [];
   const blockPattern = /frame:\d+.*?pts_time:(?<time>[0-9.]+)\r?\n(?<body>.*?)(?=frame:\d+|$)/gs;
@@ -29,15 +25,16 @@ export function analyzeEdgeDensity(videoPath, workDir, options = {}) {
   const args = ['-hide_banner', '-loglevel', 'error'];
   if (maxSeconds) args.push('-t', String(maxSeconds));
   args.push(
-    '-i', videoPath,
+    '-i', path.resolve(videoPath),
     '-vf',
     `fps=${fps},crop=iw*0.60:ih*0.60:iw*0.20:ih*0.22,` +
       `edgedetect=low=0.05:high=0.15,format=gray,signalstats,` +
-      `metadata=print:file='${filterPath(statsPath)}'`,
+      // A plain name inside the work folder: a filter cannot take every character a path may have.
+      `metadata=print:file=${path.basename(statsPath)}`,
     '-an', '-f', 'null', process.platform === 'win32' ? 'NUL' : '/dev/null',
   );
   try {
-    execFileSync(ffmpegPath, args, { stdio: 'ignore' });
+    execFileSync(ffmpegPath, args, { cwd: workDir, stdio: 'ignore' });
     return { fps, samples: parseStats(fs.readFileSync(statsPath, 'utf-8')) };
   } finally {
     fs.rmSync(statsPath, { force: true });

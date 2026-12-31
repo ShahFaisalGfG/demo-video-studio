@@ -4,7 +4,7 @@ Film mode records a page once and moves everything afterwards. Set `"motion": "f
 
 The recorder walks through the steps without a pointer and without a zoom. It waits off camera until the page has settled and keeps one sharp picture of each state, plus the place and size of every target. A renderer then draws the window, the pointer, and the camera at 60 frames a second, timed by the words of the narration. So:
 
-- **A changed movement, cue, or voice needs no new recording.** Only a changed page, selector, or step does, and film mode finds that out by itself.
+- **A changed movement, cue, or voice needs no new recording.** Only a changed step, selector, or other setting that decides about the pictures does, and film mode finds that out by itself. It cannot know that the page itself or a variable has changed: film again with `capture`, or `--record <scene>` for a build.
 - **Loading screens never reach the video.**
 - **A zoom stays sharp**, because the page is filmed larger than the video.
 - **The clip is as long as its voice.** A longer voice moves the actions with its words and holds the last picture.
@@ -31,7 +31,7 @@ All actions of browser recordings work. These fields and actions are for film mo
 | `arrive` | Instead of `cue`: the phrase at which the step is there. It sets off early enough that the camera shows the place, the pointer stands on it, or the new page is visible when the phrase is spoken. |
 | `action: "point"` | The pointer goes to an element and does not click. |
 | `action: "camera"` | Moves the camera: `"camera": "page"` shows the whole window, `{ "scale": 1.3 }` with a `selector` goes to an element, `{ "to": "stage" }` pulls back until the window floats. |
-| `action: "spotlight"` | Darkens the page around the `selector`. It ends with the step's narration, at the phrase in `until`, or after `ms`. Add `camera` to move in on it at the same time. |
+| `action: "spotlight"` | Darkens the page around the `selector`. It ends with the step's narration, at the phrase in `until`, or after `ms`. A second spotlight that follows soon moves over from the first one. Add `camera` to move in on it at the same time. |
 | `camera`, `zoom`, `spotlight` on another action | The same, together with that action. `zoom` goes back to the whole window afterwards unless `zoomOut` is `false`. |
 | `at` | Where the pointer stops: `{ "x": 0.5, "y": 0.5 }` as shares of the element, or `"beside"` for next to it. `point` uses `"beside"`, so it does not cover the text. |
 | `scroll` with `selector` or `to` | Scrolls inside a container by `x` and `y`, or until the element in `to` is comfortably in the picture. Elements outside the picture are scrolled to by themselves; `reveal: false` turns that off. |
@@ -39,7 +39,8 @@ All actions of browser recordings work. These fields and actions are for film mo
 | `click` with `to` | Once the page has settled, the element in `to` is in the middle of the picture. For a click after which the page grows above the place you show. |
 | `selector` with ` >>> ` | Steps into a frame: `iframe[title="Preview"] >>> p`. |
 | `readySelector` | The step's result is only filmed once this element is visible. Choose something the page did not have before the click. |
-| `paste` | Text appears at once instead of key by key. |
+| `paste` | Text appears at once instead of key by key. For a date, time, color, or range field use the action `fill` with its whole value, such as `2027-01-31`. |
+| `narration` on `assert` or `if` | The line is spoken over the picture that is there. A line inside `then` or `else` is not spoken; put it on the `if`. |
 | `hold` | Milliseconds of rest after the step. |
 | `live` | On a `wait`: films the page while it changes, for something that moves by itself. |
 
@@ -53,7 +54,7 @@ Limit camera moves to two in a clip, and let each view stand for two seconds. Us
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `size`, `fps` | `outputSize`, or 1440 pixels high for a wide page; 60 | Size and rate of the video. The width must be divisible by 4. |
+| `size`, `fps` | `outputSize`, or 1440 pixels high for a wide page; 60 | Size and rate of the video. Width and height must be even. |
 | `captureScale` | 1.5 times the video | How much larger the page is filmed than it is laid out |
 | `margin`, `radius` | 0.04 of the width, 12 | Space around the window, and its round corners in page pixels |
 | `backdrop` | dark blue with a soft light | `color`, `edge`, `glow`, a slowly moving `net`, `parallax`, `border` |
@@ -68,7 +69,7 @@ Limit camera moves to two in a clip, and let each view stand for two seconds. Us
 | `startAt` | top of the page | The clip starts scrolled to this element |
 | `css` | none | Styles for the recording only, such as one that hides a development badge |
 | `loading` | `aria-busy` and progress bars | More selectors that mean "still loading" |
-| `forbid` | none | Words that must not be seen. The recording stops when one is in the picture. |
+| `forbid` | none | Words that must not be seen. Every picture is checked, also those of a scroll and of `live`, and the text of frames; text that is part of an image is not. The recording stops when one is found. |
 
 The `background`, `chrome`, and `stage` settings of a definition count wherever `film` says nothing. In tall and square videos the headline stays where it is and the camera moves inside the window; `camera.within` (`"window"` or `"stage"`) changes that.
 
@@ -105,13 +106,13 @@ node "$HOME/.demo_video/scripts/film.mjs" build demo/tour.film.json
 ```
 
 - `voice` speaks the narration of every clip into the last folder of `voices`, and `plan` prints all lengths and warnings without drawing.
-- `build` films what is missing, draws what has changed, and encodes the video once, with captions, word times, and chapters beside it. `--only orders,report` works on some scenes, `--record orders` films one again, and `--draft` gives a quick half-size version.
+- `build` films what is missing, draws what has changed, and encodes the video once, with captions, word times, and chapters beside it. `--only orders,report` works on some scenes, `--record orders` films one again, and `--draft` gives a quick half-size version from the same recordings. One build runs at a time in a folder. When the motion check finds a fault in a clip, the video is still written, and the command ends with an error until the fault is gone.
 - `narrationConfig.sentencePauseMs` lengthens the pause after every sentence of the draft voice, such as 500. It gives the picture time to be seen before the next line.
 - Paths are relative to the table. A voice file belongs to the scene with its name, such as `orders.wav`.
 
 **Captions by sentence.** `"captions": { "style": "sentences" }` keeps whole sentences together. A long sentence is split at a comma or a clause, never with one or two words left over, and a short one joins its neighbour. A sound of a scene gets captions as well when you give its words: `"sounds": [{ "file": "intro.mp3", "text": "Welcome to the tour." }]`. `film.mjs plan --captions` prints them with their times, without a build.
 
-**Another voice.** Put the new files into the first folder of `voices`. Each one replaces the file of its scene, and scenes without a new file keep theirs. The words of a recorded voice are found by speech alignment, so cues land on them, and lengths follow the new voice. Nothing is filmed again.
+**Another voice.** Put the new files into the first folder of `voices`. Each one replaces the file of its scene, and scenes without a new file keep theirs. The words of a recorded voice are found by speech alignment, so cues land on them, and lengths follow the new voice. Word times saved for a draft are not used for a recording that took its place. Nothing is filmed again.
 
 A scene also takes `minMs` (shortest length), `leadMs` (when the voice starts), `tailMs`, `transitionMs` (into this scene), `gainDb`, `voice` (a file of its own), and `sounds`: a list of `{ "file", "from", "to", "atMs", "gainDb" }`. For a video, `ms` plays the part in that time without its sound, `smooth: true` draws the frames in between when that slows it down, and `sound: false` leaves its sound out. `film` in the table holds settings for every scene. All sounds are first made equally loud, so `gainDb` is the difference you hear.
 
@@ -137,10 +138,11 @@ A scene with `flight` is an animated overview: a camera flies through a dark spa
 
 - **In the table:** `{ "id": "overview", "flight": "demo/tour.flight.json" }`. Right after a recorded clip, the camera pulls back out of that clip's window, which shrinks into the light in the middle.
 - **`parts`** follow each other in one unbroken flight. `gather` lets the lights take their places on the phrase in `at`. The `id` of a light flies there: `at` is the phrase that opens it, and `steps` holds one phrase for each step, or `null` for a step that comes after the voice. `circle` joins all lights, runs a light around them at `run`, and flies into the light `to` at `dive`. With `meet` in place of `dive` and `to`, the gold lines run together into the light in the middle at that phrase, and the flight ends when it is brightest, for a scene that opens out of the light.
-- **Each part has its own voice file,** named by its `id`. `film.mjs voice` speaks them, and the times follow whatever voice you put in.
+- **Each part has its own voice file,** named by its `id`, which holds letters, digits, dashes, underscores, and dots between them. `film.mjs voice` speaks them, and the times follow whatever voice you put in.
 - **A chapter card in the same look:** `{ "id": "card-plan", "flight": "demo/tour.flight.json", "light": "plan", "ms": 2500 }`. Right after the flight it goes on from where the camera arrived.
 - **Wind:** every flight has a soft wind, made here from noise. `windDb` sets how loud it is against the voice (-10), and `"wind": false` in the scene leaves it out.
 - One to five steps to a light, two or three words each. Break a longer one with `\n`. The icons are `lens`, `plane`, `guard`, `seats`, `pulse`, `customer`, `list`, `check`, `people`, `draft`, `approve`, `send`, `reply`, `watch`, `slower`, `reserve`, `stop`, `seat`, `book`, `team`, `rhythm`, `silence`, `tell`, and `call`. All of them move.
+- Tall and square videos show the same width as wide ones, with more of the space above and below.
 - `film.mjs plan --steps` prints when each light opens and each step lands. A camera that rests or jumps gives a warning.
 
 ## The motion check

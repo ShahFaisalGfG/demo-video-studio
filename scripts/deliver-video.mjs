@@ -5,7 +5,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import ffmpeg from 'ffmpeg-static';
 import ffprobe from 'ffprobe-static';
 import { parseSrt, formatSrt, formatAss } from './lib/captions.mjs';
-import { editTimeline, mapTime, retimeCues } from './lib/edit-timeline.mjs';
+import { editTimeline, mapTime, retimeChapters, retimeCues } from './lib/edit-timeline.mjs';
+import { COLOR_ARGS, TO_BT709 } from './lib/encoder.mjs';
 import { applyDeliveryPreset } from './lib/presets.mjs';
 import { readChapters, readWords, readWordsFile, retimeWords } from './lib/word-timings.mjs';
 
@@ -93,6 +94,9 @@ async function deliverVideo(specPath) {
   const audioInfo = audio ? probeMedia(audio) : sourceInfo;
   const audioStream = audioInfo.streams.find((stream) => stream.codec_type === 'audio');
   const hasAudio = Boolean(audioStream);
+  // Music also goes under a video that has no sound of its own.
+  const hasSound = hasAudio || Boolean(config.music);
+  const colors = video.color_space === 'bt709' ? COLOR_ARGS : [];
   if (audio && (!hasAudio || Math.abs(Number(audioInfo.format.duration) - duration) > 0.25)) {
     throw new Error('Replacement audio must match the source timeline within 0.25 seconds.');
   }
@@ -139,11 +143,8 @@ async function deliverVideo(specPath) {
     return mapped === null ? null : mapped + introSeconds;
   });
   const outputDuration = introSeconds + timeline.duration + (cards.find((card) => card.key === 'outro')?.seconds ?? 0);
-  const chapters = sourceChapters(config.chapters, subtitle, resolve, warnings)
-    .map((chapter) => ({ title: String(chapter.title), start: mapTime(timeline, Number(chapter.start)) }))
-    .filter((chapter) => chapter.start !== null)
-    .map((chapter) => ({ ...chapter, start: chapter.start + introSeconds }))
-    .sort((left, right) => left.start - right.start);
+  const chapters = retimeChapters(sourceChapters(config.chapters, subtitle, resolve, warnings), timeline)
+    .map((chapter) => ({ ...chapter, start: chapter.start + introSeconds }));
   // YouTube needs a first chapter at 00:00 and ten seconds or more per chapter. A first chapter within ten seconds
   // (always, after an intro card) moves to 00:00; only a later one gets an Intro chapter before it.
   if (chapters.length && chapters[0].start >= 10) {
@@ -215,9 +216,9 @@ async function deliverVideo(specPath) {
 
     const edited = timeline.cuts.length > 0 || timeline.speed !== 1;
     const videoChanged = edited || Boolean(reframe) || cards.length > 0;
-    const sourceChannels = audioStream?.channels ?? 1;
+    const sourceChannels = audioStream?.channels ?? (music ? 2 : 1);
     const targetChannels = channels ?? sourceChannels;
-    const audioChanged = hasAudio && (Boolean(audio) || audioStream.codec_name !== 'aac' || edited || cards.length > 0
+    const audioChanged = hasSound && (Boolean(audio) || audioStream?.codec_name !== 'aac' || edited || cards.length > 0
       || Boolean(music) || Boolean(loudness) || targetChannels !== sourceChannels);
     const layout = targetChannels === 2 ? 'stereo' : 'mono';
     const filters = [];
@@ -227,7 +228,7 @@ async function deliverVideo(specPath) {
       if (edited) {
         filters.push(`[0:v]split=${count}${timeline.segments.map((_, i) => `[vs${i}]`).join('')}`);
         timeline.segments.forEach((segment, i) => filters.push(
-          `[vs${i}]trim=start=${segment.start}:end=${segment.end},setpts=(PTS-STARTPTS)/${timeline.speed}[v${i}]`));
+          `[vs${i}]trim=start=${segment.start}:end=${segment.end},setpts=(PTS-STARTPTS)/${timeline.speed},fps=${fps}[v${i}]`));
         filters.push(`${timeline.segments.map((_, i) => `[v${i}]`).join('')}concat=n=${count}:v=1:a=0[vedit]`);
         videoLabel = 'vedit';
       }
@@ -236,10 +237,11 @@ async function deliverVideo(specPath) {
         videoLabel = 'vframe';
       }
       if (cards.length) {
+        const cardColors = colors.length ? `:${TO_BT709}` : '';
         filters.push(`[${videoLabel}]fps=${fps},format=yuv420p,setsar=1[vbody]`);
         for (const card of cards) {
           const fade = Math.min(0.4, card.seconds / 4);
-          filters.push(`[${card.input}:v]scale=${width}:${height},fps=${fps},format=yuv420p,setsar=1,`
+          filters.push(`[${card.input}:v]scale=${width}:${height}${cardColors},fps=${fps},format=yuv420p,setsar=1,`
             + `fade=t=in:st=0:d=${fade},fade=t=out:st=${card.seconds - fade}:d=${fade}[v${card.key}]`);
         }
         const order = [...(cards.some((c) => c.key === 'intro') ? ['vintro'] : []), 'vbody', ...(cards.some((c) => c.key === 'outro') ? ['voutro'] : [])];
@@ -252,7 +254,10 @@ async function deliverVideo(specPath) {
       if (!audioChanged) return [];
       const graph = [];
       let label = `${audioIndex}:a`;
-      if (edited) {
+      if (!hasAudio) {
+        graph.push(`anullsrc=r=48000:cl=stereo,atrim=0:${timeline.duration.toFixed(6)}[asilent]`);
+        label = 'asilent';
+      } else if (edited) {
         const count = timeline.segments.length;
         graph.push(`[${label}]asplit=${count}${timeline.segments.map((_, i) => `[as${i}]`).join('')}`);
         timeline.segments.forEach((segment, i) => graph.push(
@@ -308,9 +313,9 @@ async function deliverVideo(specPath) {
     }
     filters.push(...audioGraph(loudnessFilter));
     const mapArgs = [...(videoChanged ? ['-map', `[${videoLabel}]`] : ['-map', '0:v:0']),
-      ...(hasAudio ? (audioChanged ? ['-map', '[aout]'] : ['-map', `${audioIndex}:a:0`]) : [])];
-    const videoArgs = videoChanged ? ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p'] : ['-c:v', 'copy'];
-    const audioArgs = hasAudio ? (audioChanged ? ['-c:a', 'aac', '-b:a', config.audioBitrate ?? '192k'] : ['-c:a', 'copy']) : [];
+      ...(hasSound ? (audioChanged ? ['-map', '[aout]'] : ['-map', `${audioIndex}:a:0`]) : [])];
+    const videoArgs = videoChanged ? ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', ...colors] : ['-c:v', 'copy'];
+    const audioArgs = hasSound ? (audioChanged ? ['-c:a', 'aac', '-b:a', config.audioBitrate ?? '192k'] : ['-c:a', 'copy']) : [];
     if (filters.length) fs.writeFileSync(path.join(stage, 'edit.txt'), filters.join(';\n'));
     run([...inputArgs, ...(filters.length ? ['-filter_complex_script', 'edit.txt'] : []), ...mapArgs, ...videoArgs, ...audioArgs,
       '-map_metadata:g', '-1', '-map_chapters', chapterInput === null ? '-1' : String(chapterInput), ...disclosure,
@@ -326,7 +331,7 @@ async function deliverVideo(specPath) {
     }
     if (burn) {
       run(['-i', staged.clean, '-vf', 'ass=filename=captions.ass', '-map', '0:v:0', '-map', '0:a?',
-        '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'copy',
+        '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', ...colors, '-c:a', 'copy',
         '-map_metadata:g', '-1', '-map_chapters', chapters.length ? '0' : '-1', ...disclosure, '-movflags', '+faststart',
         staged.captioned]);
     }

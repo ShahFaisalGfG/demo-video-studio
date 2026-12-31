@@ -9,13 +9,11 @@
 import { CAMERA_DEFAULTS, FILM_FPS, POINTER_DEFAULTS, cameraBetween, clamp, ease, followView, pointerPath, typingTimes, viewOn } from './film-motion.mjs';
 import { seededRandom } from './human-cursor.mjs';
 import { stageParts } from './sharp-capture.mjs';
+import { searchUnits, splitWords } from './text-words.mjs';
 
 const TIMING = { firstMs: 350, leadMs: 400, tailMs: 3000, gapMs: 250, holdMs: 500, restMs: 100, mixMs: 180, pageMixMs: 250, spotlightMs: 500, lateMs: 400, offMs: 250 };
 const PRESS_MS = 240;
 const PRESSES = ['click', 'clickResponse', 'type', 'fill', 'clear', 'select', 'check', 'uncheck', 'upload'];
-
-const normalize = (text) => String(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const tokens = (text) => String(text ?? '').split(/\s+/).filter(Boolean);
 
 /** The window bar: `film.bar`, or the `chrome` of a definition written for the other recorder. */
 function barSettings(film, chrome) {
@@ -59,17 +57,17 @@ function stepAt(definition, place) {
 
 /** Start time of a phrase within timed words, searching from `first`; null when the phrase is not there. */
 export function phraseTime(phrase, words, first = 0, last = words.length) {
-  const wanted = tokens(normalize(phrase));
+  const wanted = searchUnits(phrase);
   if (!wanted.length) return null;
   const heard = [];
-  words.slice(first, last).forEach((word) => { for (const part of tokens(normalize(word.text))) heard.push({ part, start: word.start }); });
+  words.slice(first, last).forEach((word) => { for (const part of searchUnits(word.text)) heard.push({ part, start: word.start }); });
   const at = heard.findIndex((_, index) => wanted.every((part, offset) => heard[index + offset]?.part === part));
   return at < 0 ? null : heard[at].start * 1000;
 }
 
 /** Word times of a voice that has none, by the length of the words. */
 function guessWords(text, durationMs) {
-  const words = tokens(text);
+  const words = splitWords(text);
   const total = words.reduce((sum, word) => sum + word.length + 1, 0);
   let passed = 0;
   return words.map((word) => {
@@ -99,7 +97,7 @@ class Voice {
     this.whole = { ...voice, words: voice.words ?? guessWords(this.narrated.map((index) => definition.steps[index].narration).join(' '), voice.durationMs) };
     let first = 0;
     this.ranges = this.narrated.map((index) => {
-      const count = tokens(definition.steps[index].narration).length;
+      const count = splitWords(definition.steps[index].narration).length;
       const range = [first, first + count];
       first += count;
       return range;
@@ -230,6 +228,21 @@ class Timeline {
   }
 }
 
+/**
+ * The entries of a take, with one for every narrated step that left none, such as an "assert" or an "if" without a
+ * branch to follow: its line is still spoken, over the picture that is there.
+ */
+function entriesOf(take, definition) {
+  const entries = [];
+  let last = 0;
+  definition.steps.forEach((step, index) => {
+    const own = take.steps.filter((entry) => entry.place[0] === index);
+    entries.push(...(own.length || !step.narration ? own : [{ place: [index], action: step.action, after: last }]));
+    last = entries.at(-1)?.after ?? last;
+  });
+  return entries;
+}
+
 /** Plan what one step does from `start`. Returns when the page shows its result. */
 function planStep(line, step, entry, start, take, timing) {
   let at = start;
@@ -328,12 +341,19 @@ function planClip(take, definition, options, spans) {
     line.views.push({ at: 0, ms, from: line.opening, to: line.view });
     line.cameraFree = ms;
   }
+  const shortest = 2 * timing.spotlightMs;
   const closeSpotlight = (at) => {
-    if (open) open.until = Math.max(at, open.at + 2 * timing.spotlightMs);
+    if (open) open.until = Math.max(at, open.at + shortest);
     open = null;
   };
+  /** Nothing of a spotlight may be left when the page under it moves or the pointer sets off. */
+  const endSpotlight = (at) => {
+    closeSpotlight(at);
+    const last = line.spotlights.at(-1);
+    if (last) last.until = Math.min(last.until, Math.max(at, last.at + shortest));
+  };
 
-  for (const entry of take.steps) {
+  for (const entry of entriesOf(take, definition)) {
     const step = stepAt(definition, entry.place);
     const index = entry.place[0];
     const span = spans[line.sync.length] ?? 0;
@@ -344,6 +364,7 @@ function planClip(take, definition, options, spans) {
       voiceAt = voice.start(index, busy + early) ?? busy;
       if (step.narration) said = index;
     }
+    if (entry.place.length > 1 && step.narration) line.warnings.push(`step ${index + 1}: a line inside "then" or "else" is not spoken; put it on the "if" step`);
     /** When a phrase is spoken: in this step's narration, or in the last one for a step that has none. */
     const heard = (phrase, name) => {
       const at = voice.phrase(step.narration ? index : said, phrase, voiceAt);
@@ -372,19 +393,29 @@ function planClip(take, definition, options, spans) {
       continue;
     }
     const spotlight = step.action === 'spotlight' ? step : step.spotlight;
-    if (spotlight || entry.point) closeSpotlight(start);
+    const shines = spotlight && !spotlight.off;
+    if (entry.point || entry.scroll || (spotlight && !shines)) endSpotlight(start);
     // A camera that still holds its view waits; that is no part of how long the step takes.
     const waits = !entry.point && (step.camera || ['camera', 'zoom'].includes(step.action)) ? Math.max(0, line.cameraFree - Math.max(start, busy)) : 0;
     const from = Math.max(start, busy) + waits;
-    let done = step.action === 'spotlight' && !step.camera ? start : planStep(line, step, entry, Math.max(start, busy), take, timing);
-    if (spotlight && !spotlight.off) {
-      open = { at: line.onGrid(done), box: entry.spotlightBox ?? entry.box, padding: spotlight.padding ?? 10,
-        radius: spotlight.radius ?? 12, dim: spotlight.dim ?? 0.55 };
-      line.spotlights.push(open);
+    let done = planStep(line, step, entry, Math.max(start, busy), take, timing);
+    if (shines) {
+      const at = line.onGrid(done);
+      const last = line.spotlights.at(-1);
+      const next = { at, box: entry.spotlightBox ?? entry.box, padding: spotlight.padding ?? 10, radius: spotlight.radius ?? 12, dim: spotlight.dim ?? 0.55 };
+      // Two spotlights in a row are one that moves on: the page would flash up between them otherwise.
+      if (last && !entry.point && !entry.scroll && (open === last || last.until + (last.fixed ? 0 : shortest) > at)) {
+        Object.assign(last, { until: at, passed: true });
+        next.from = { box: last.box, padding: last.padding, radius: last.radius, dim: last.dim };
+      }
+      open = next;
+      line.spotlights.push(next);
       done += timing.spotlightMs;
-      if (spotlight.ms) closeSpotlight(open.at + spotlight.ms);
-      else if (spotlight.until) closeSpotlight(voice.phrase(index, spotlight.until, voiceAt) ?? done);
-      else if (step.narration) closeSpotlight(voice.stop(index));
+      const ends = spotlight.until ? heard(spotlight.until, 'end of the spotlight') : null;
+      next.fixed = Boolean(spotlight.ms || ends !== null);
+      if (spotlight.ms) closeSpotlight(at + spotlight.ms);
+      else if (ends !== null) closeSpotlight(ends);
+      else if (step.narration && !spotlight.until) closeSpotlight(voice.stop(index));
     }
     if (step.readySelector && entry.action === 'click' && entry.after === entry.hover) {
       line.warnings.push(`step ${index + 1} changed nothing on the page: its readySelector was already there before the click`);
@@ -452,6 +483,13 @@ export function cameraAt(timeline, ms) {
   return { ...view, scale: view.scale * (1 + Math.abs(timeline.push) * (timeline.push > 0 ? share : 1 - share)) };
 }
 
+/** A spotlight on its place, or `share` of its way there from the one before it. */
+function spotlightAt({ from, box, padding, radius, dim }, share, alpha) {
+  const between = (first, last) => (from ? first + (last - first) * share : last);
+  const place = Object.fromEntries(['x', 'y', 'width', 'height'].map((side) => [side, between(from?.box[side], box[side])]));
+  return { ...place, padding: between(from?.padding, padding), radius: between(from?.radius, radius), dim: between(from?.dim, dim) * alpha };
+}
+
 /** Everything the renderer draws in frame `index`. Page positions are in page pixels, the camera in stage pixels. */
 export function frameAt(timeline, index) {
   const ms = (index * 1000) / timeline.fps;
@@ -464,13 +502,13 @@ export function frameAt(timeline, index) {
   const { rippleMs } = timeline.pointer.style;
   const spot = timeline.spotlights[lastStarted(timeline.spotlights, ms)];
   const fade = timeline.spotlightMs;
-  const spotAlpha = spot ? Math.min(ease((ms - spot.at) / fade), 1 - ease((ms - spot.until + fade) / fade)) : 0;
+  const spotAlpha = spot ? Math.min(spot.from ? 1 : ease((ms - spot.at) / fade), spot.passed ? 1 : 1 - ease((ms - spot.until + fade) / fade)) : 0;
   return {
     from: mix < 1 ? timeline.plates[place - 1].plate : shown, to: shown, mix: mix < 1 ? mix : 0,
     camera: cameraAt(timeline, ms),
     pointer: pointerAt(timeline, ms),
     ring: timeline.pointer.shown && click && ms - click.at < rippleMs ? { ...click.point, share: (ms - click.at) / rippleMs } : null,
-    spotlight: spotAlpha > 0 ? { ...spot.box, padding: spot.padding, radius: spot.radius, dim: spot.dim * spotAlpha } : null,
+    spotlight: spotAlpha > 0 ? spotlightAt(spot, ease((ms - spot.at) / fade), spotAlpha) : null,
     light: timeline.light ? 1 - ease(ms / timeline.light.ms) : 0,
   };
 }
