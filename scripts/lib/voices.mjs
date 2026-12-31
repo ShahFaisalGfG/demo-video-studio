@@ -1,8 +1,9 @@
 // Every voice the skill can narrate with, in one list: Kokoro's 54, the online Piper catalog, TinyTTS, and the user's
-// own cloned voices.
+// own cloned voices. The voices of CC-Gen-Ultimate join them when the app is installed.
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { ccgenVoices, findCcgenVoice, usableCcgenVoice } from './ccgen-env.mjs';
 import { listVoiceProfiles, resolveCloneModel } from './clone-env.mjs';
 import { DEFAULT_KOKORO_VOICE, KOKORO_MODELS, KOKORO_VOICES, KOKORO_VOICE_FILE, kokoroModelAsset, kokoroModelDir,
   kokoroModelsPresent } from './kokoro-env.mjs';
@@ -15,7 +16,7 @@ const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const CATALOG_TIMEOUT_MS = 15_000;
 
 /** Engine names as the user sees them. */
-export const PROVIDERS = { kokoro: 'Kokoro', piper: 'Piper', 'tiny-tts': 'TinyTTS', clone: 'Cloned voices' };
+export const PROVIDERS = { kokoro: 'Kokoro', piper: 'Piper', 'tiny-tts': 'TinyTTS', clone: 'Cloned voices', ccgen: 'CC-Gen-Ultimate' };
 const KOKORO_LANGUAGES = {
   a: ['en-US', 'English'], b: ['en-GB', 'English'], e: ['es', 'Spanish'], f: ['fr', 'French'], h: ['hi', 'Hindi'],
   i: ['it', 'Italian'], j: ['ja', 'Japanese'], p: ['pt-BR', 'Portuguese'], z: ['zh', 'Chinese'],
@@ -47,6 +48,7 @@ export function narrationLanguage(config = {}) {
   if (engine === 'piper') {
     return /^([a-z]{2,3})_/.exec(config.piperModel ? path.basename(config.piperModel) : config.piperVoice ?? DEFAULT_PIPER_VOICE)?.[1] ?? 'en';
   }
+  if (engine === 'ccgen') return config.ccgenLanguage ?? findCcgenVoice(config.ccgenVoice)?.language ?? 'en';
   return engine === 'clone' ? config.cloneLanguage ?? 'en' : 'en';
 }
 
@@ -130,6 +132,19 @@ function clonedVoices() {
     downloaded: true, ...profile }));
 }
 
+/** CC-Gen-Ultimate's voices that can narrate: the user's own with consent, and its ready-made ones when they are asked for. */
+function appVoices(withStock) {
+  try {
+    const { saved = [], stock = [] } = ccgenVoices() ?? {};
+    const names = new Intl.DisplayNames(['en'], { type: 'language' });
+    const row = (id, voice, downloaded) => ({ id, provider: 'ccgen', language: voice.language, languageName: names.of(voice.language), downloaded });
+    return { note: null, voices: [...saved.filter((voice) => voice.consent === true).map((voice) => row(voice.name, voice, true)),
+      ...(withStock ? stock.map((voice) => row(voice.key, voice, false)) : [])] };
+  } catch (error) {
+    return { voices: [], note: error.message };
+  }
+}
+
 /** Whether a voice speaks a requested language, given as a code ("es", "en-GB") or an English name ("spanish"). */
 function speaks(voice, wanted) {
   if (!voice.language) return false; // A cloned voice's languages depend on its engine.
@@ -145,10 +160,11 @@ function speaks(voice, wanted) {
 export async function listVoices({ provider, language, downloaded = false, catalogUrl = PIPER_CATALOG_URL } = {}) {
   const wants = (name) => !provider || provider === name;
   const piper = wants('piper') ? await piperVoices({ downloadedOnly: downloaded, catalogUrl }) : { voices: [], note: null };
+  const app = wants('ccgen') ? appVoices(provider === 'ccgen') : { voices: [], note: null };
   const voices = [...(wants('kokoro') ? kokoroVoices() : []), ...piper.voices, ...(wants('tiny-tts') ? tinyVoices() : []),
-    ...(wants('clone') ? clonedVoices() : [])]
+    ...(wants('clone') ? clonedVoices() : []), ...app.voices]
     .filter((voice) => (!language || speaks(voice, language)) && (!downloaded || voice.downloaded));
-  return { voices, notes: piper.note ? [piper.note] : [] };
+  return { voices, notes: [piper.note, app.note].filter(Boolean) };
 }
 
 /**
@@ -162,6 +178,7 @@ export function resolveVoice(id, provider) {
     piper: () => PIPER_VOICE_PATTERN.test(id) && { engine: 'piper', piperVoice: id },
     'tiny-tts': () => ['MALE', 'FEMALE'].includes(id) && { engine: 'tiny-tts', speaker: id },
     clone: () => cloned() && { engine: 'clone', cloneVoice: id, cloneModel: cloned().model ?? resolveCloneModel() },
+    ccgen: () => findCcgenVoice(id) && { engine: 'ccgen', ccgenVoice: usableCcgenVoice(id).own ? usableCcgenVoice(id).name : id },
   };
   for (const name of provider ? [provider] : Object.keys(choices)) {
     const config = choices[name]();

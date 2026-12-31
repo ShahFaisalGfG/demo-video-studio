@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isCcgenStock } from './ccgen-env.mjs';
 
 // Kokoro and Piper both phonemize with espeak-ng, which spells plain capitals
 // letter by letter in most positions. Spaced letters backfire: "A P I" turns
@@ -150,7 +151,7 @@ export function prepareNarration(text, config = {}, baseDir = process.cwd(), spo
   const dictionary = loadDictionary(config, baseDir);
   // espeak-ng drops the s of abbreviation plurals, so Kokoro and Piper hear them spelled; cloning models read "IDs" as written.
   const contacts = readWrittenContacts(normalized, dictionary);
-  const spokenText = (config.engine === 'clone' ? contacts : spellPlurals(contacts, dictionary)).replace(/\s+/g, ' ').trim();
+  const spokenText = (config.engine === 'clone' || (config.engine === 'ccgen' && !isCcgenStock(config.ccgenVoice)) ? contacts : spellPlurals(contacts, dictionary)).replace(/\s+/g, ' ').trim();
   const warnings = lintNarration(speechSource, { ...config, baseDir });
   if (config.strictNarration && warnings.length) {
     throw new Error(`Narration quality check failed: ${warnings.join(' ')}`);

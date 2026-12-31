@@ -21,6 +21,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import ffmpegPath from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
+import { isCcgenStock } from './lib/ccgen-env.mjs';
 import { demoVideoHome, projectCacheDir, browsersDir } from './lib/npm-env.mjs';
 import { detectLeadingLoadingMs, findBlankSegments, formatTimestamp } from './lib/video-quality.mjs';
 import { selectEncoder } from './lib/encoder.mjs';
@@ -408,7 +409,7 @@ const outputScale = resolvedDef.outputSize
   : '';
 
 // Cloned narration is labelled in the file, and delivery carries the label into every export.
-const clonedVoice = manifest.find((entry) => entry.engine === 'clone')?.voice;
+const clonedVoice = manifest.find((entry) => entry.engine === 'clone' || (entry.engine === 'ccgen' && !isCcgenStock(entry.voice)))?.voice;
 const disclosure = clonedVoice
   ? ['-metadata', `comment=Narration: synthetic voice ${clonedVoice}, cloned with the speaker's recorded consent`] : [];
 execFileSync(ffmpegPath, [

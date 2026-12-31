@@ -81,6 +81,7 @@ Setup checks your computer, installs everything into `~/.demo_video`, and proves
 | "Set up demo-video-studio" | Everything installed and tested |
 | "Is Demo Video Studio ready?" | What is installed and what is missing |
 | "List the voices" or "List the Spanish voices" | Kokoro, Piper, TinyTTS, and your cloned voices |
+| "List the CC-Gen voices" | The voices of [CC-Gen-Ultimate](https://github.com/ShahFaisalGfG/CC-Gen-Ultimate), when it is installed |
 | "Let me hear af_heart" | A spoken sample |
 | "Use af_heart for my videos" | A new default voice |
 | "Show my video defaults" | Your voice, speed, and other settings |
@@ -347,6 +348,7 @@ Keep credentials, client recordings, and generated media out of commits. For sig
 - 🎥 **Film mode** - the page is filmed once and moved afterwards: a calm pointer, an eased camera, spotlights, and soft scrolling at 60 frames a second
 - 🗣️ **The voice leads** - actions start on the words that name them, and a clip is as long as its voice
 - 🎞️ **Whole videos from one table** - clips, moving cards, finished videos, and voices, with a second folder that replaces voices scene by scene
+- 🔗 **CC-Gen-Ultimate's voices** - narrate with the voices of the subtitle and dubbing app when it is installed
 - 📏 **Motion check** - measures every clip for hard starts, jumps, and trembling text
 
 ### v1.8.0 - December 2026 *(current)*

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { alignEnvReady } from './lib/align-venv.mjs';
+import { ccgenCommand } from './lib/ccgen-env.mjs';
 import { CLONE_MODELS, cloneEnvReady, hasNvidiaGpu, listVoiceProfiles } from './lib/clone-env.mjs';
 import { KOKORO_SPEC, kokoroModelsPresent, kokoroVenvDir } from './lib/kokoro-env.mjs';
 import { MIN_NODE_MAJOR, browsersDir, chromiumInstalled, demoVideoHome, runtimePackage } from './lib/npm-env.mjs';
@@ -48,6 +49,9 @@ add('Piper narration (second engine)', piperReady, 'narration', piperReady
 const installedClones = Object.keys(CLONE_MODELS).filter((name) => cloneEnvReady(name));
 add('Voice cloning (optional)', true, 'optional', `${installedClones.length ? `installed: ${installedClones.join(', ')}` : 'not installed'}; `
   + `${listVoiceProfiles().length} voice profile(s); ${hasNvidiaGpu() ? 'NVIDIA GPU found, so "auto" uses Qwen3-TTS' : 'no NVIDIA GPU, so "auto" uses NeuTTS Air on the CPU'}`);
+
+const ccgen = ccgenCommand();
+add('CC-Gen-Ultimate voices (optional)', true, 'optional', ccgen ? `found: ${ccgen[0]}` : 'the app is not installed; nothing here needs it');
 
 let devices = '';
 if (ffmpegReady) {

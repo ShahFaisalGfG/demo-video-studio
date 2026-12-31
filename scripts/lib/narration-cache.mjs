@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import ffprobe from 'ffprobe-static';
 import { DEFAULT_ENGINE, DEFAULT_PIPER_VOICE, synthesize } from './synthesize.mjs';
 import { DEFAULT_KOKORO_VOICE, kokoroIdentity, kokoroLanguage } from './kokoro-env.mjs';
+import { DEFAULT_CCGEN_MODEL, usableCcgenVoice } from './ccgen-env.mjs';
 import { readVoiceProfile, resolveCloneModel } from './clone-env.mjs';
 
 /** Measure a decoded audio stream before accepting a cached clip. */
@@ -38,6 +39,11 @@ function voiceIdentity(engine, config) {
     const { sha256, transcript } = readVoiceProfile(config.cloneVoice).reference;
     return { profile: config.cloneVoice, reference: sha256, transcript,
       model: resolveCloneModel(config), language: config.cloneLanguage ?? null };
+  }
+  if (engine === 'ccgen') {
+    // A saved voice's fingerprint changes when it is recorded again.
+    const { key, language, fingerprint = null } = usableCcgenVoice(config.ccgenVoice);
+    return { voice: key, fingerprint, model: config.ccgenModel ?? DEFAULT_CCGEN_MODEL, language: config.ccgenLanguage ?? language };
   }
   return { speaker: config.speaker ?? 'MALE' };
 }

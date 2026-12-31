@@ -284,11 +284,14 @@ Set `quality.cacheVisualCapture: true` to opt into visual caching. The cache key
 
 | Field | Default | Meaning |
 |---|---|---|
-| `engine` | `"kokoro"` | `"kokoro"`, `"piper"`, `"tiny-tts"`, or `"clone"` (a voice profile; see [references/voice-cloning.md](references/voice-cloning.md)) |
+| `engine` | `"kokoro"` | `"kokoro"`, `"piper"`, `"tiny-tts"`, `"clone"` (a voice profile; see [references/voice-cloning.md](references/voice-cloning.md)), or `"ccgen"` (a voice of CC-Gen-Ultimate, see [below](#voices-of-cc-gen-ultimate)) |
 | `cloneVoice` | - | Voice profile name for `engine: "clone"` |
 | `cloneModel` | `"auto"` | `"qwen3-tts"`, `"neutts-air"`, `"xtts"`, or `"omnivoice"`; `auto` picks Qwen3-TTS with an NVIDIA GPU and NeuTTS Air without one. XTTS-v2 and OmniVoice weights forbid commercial use |
 | `cloneDevice` | `"auto"` | `"gpu"`, `"cpu"`, or `"auto"` (a large GPU directly; a small GPU is timed against the CPU) |
 | `cloneLanguage` | engine default | Language code such as `"en"` for cloning engines that speak several languages |
+| `ccgenVoice` | - | Voice for `engine: "ccgen"`: the name of one the user saved in CC-Gen-Ultimate, or a key such as `"kokoro:af_heart"` |
+| `ccgenModel` | `"zonos"` | What speaks with a saved CC-Gen-Ultimate voice: `"zonos"` (any use), or `"omnivoice"` or `"xtts"`, whose weights forbid commercial use |
+| `ccgenLanguage` | the voice's own | Language code such as `"es"` for a saved CC-Gen-Ultimate voice |
 | `fallbackEngine` | `null` | `"piper"` or `"tiny-tts"` allows an engine change when the primary fails; otherwise failures stop synthesis. Narration within one definition that mixes voices stops the render |
 | `cacheNarration` | `true` | Reuse clips with matching speech and voice settings; false forces synthesis |
 | `kokoroVoice` | `"am_michael"` | Kokoro voice (US English male); its prefix selects the language (`am_`/`af_` US English, `bm_`/`bf_` British English) |
@@ -320,7 +323,7 @@ Set `quality.cacheVisualCapture: true` to opt into visual caching. The cache key
 
 ### User defaults
 
-`studio.mjs config set <setting> <value>` saves a default in `~/.demo_video/config.json` after checking it. These settings are offered: `engine`, `kokoroVoice`, `kokoroPrecision`, `piperVoice`, `speaker`, `cloneVoice`, `cloneModel`, `cloneDevice`, `cloneLanguage`, `fallbackEngine`, `speed`, `bufferMs`, `strictNarration`, `maxSentenceWords`, and `audioMastering`. `config set voice <name>` sets the engine and its voice together. The other fields belong to one video or one computer (pronunciations, silences, local model files, voice candidates, `kokoroLang`, `piperSpeaker`), so they stay in the definition.
+`studio.mjs config set <setting> <value>` saves a default in `~/.demo_video/config.json` after checking it. These settings are offered: `engine`, `kokoroVoice`, `kokoroPrecision`, `piperVoice`, `speaker`, `cloneVoice`, `cloneModel`, `cloneDevice`, `cloneLanguage`, `ccgenVoice`, `ccgenModel`, `ccgenLanguage`, `fallbackEngine`, `speed`, `bufferMs`, `strictNarration`, `maxSentenceWords`, and `audioMastering`. `config set voice <name>` sets the engine and its voice together. The other fields belong to one video or one computer (pronunciations, silences, local model files, voice candidates, `kokoroLang`, `piperSpeaker`), so they stay in the definition.
 
 A definition that chooses a voice keeps it. One that names a Kokoro voice, model, or language, or lists two or more `voiceCandidates`, without an `engine` keeps the built-in engine, and one that names a `cloneVoice` ignores the default cloning engine and language. The narration manifest records a fingerprint of the definition and of the defaults that apply to it, so changing a default that a video uses makes its narration stale, and changing one it overrides does not.
 
@@ -459,6 +462,21 @@ Kokoro is the primary narration engine and Piper the second. TinyTTS is an expli
 For a different voice, gender, accent, or language, adjust `narrationConfig` and run the short voice selector. Review the selected model or voice card before client distribution.
 
 For narration in the user's own voice, `engine: "clone"` speaks with a voice profile created from a reference recording and a verified consent recording. Each cloning engine installs into its own environment on first use; read [references/voice-cloning.md](references/voice-cloning.md) for the engines, their licenses, and the checks on every clip.
+
+### Voices of CC-Gen-Ultimate
+
+[CC-Gen-Ultimate](https://github.com/ShahFaisalGfG/CC-Gen-Ultimate) is the author's free subtitle and dubbing app. Where it is installed, `engine: "ccgen"` narrates with its voices through its command line, `ccgen speak`, with nothing installed twice:
+
+```json
+{ "narrationConfig": { "engine": "ccgen", "ccgenVoice": "kokoro:bf_emma" } }
+```
+
+- `studio.mjs voices --provider ccgen` lists the voices, `voices preview <voice>` speaks a sample, and `config set voice <voice>` makes one the default.
+- A voice the user saved in the app is a person's voice. It narrates only when the app has that person's recorded consent for it; other saved voices are not listed, and naming one stops with the reason. App versions that cannot record consent offer their ready-made voices only.
+- One `ccgen` process speaks the whole narration, so the voice loads once. The first clip can wait for the app to download its model. The app hears cloned lines back and repeats garbled ones; a line that stays unclear is named in the output.
+- Licenses are the app's: a warning says when a voice or `ccgenModel` is for personal or non-commercial use only, and a model license is accepted in the app, by the user.
+- `ccgen` is found on the PATH and in the app's install folders. Set `DEMO_VIDEO_CCGEN` to its path when it is somewhere else, such as a portable folder or the Linux AppImage. A recording definition cannot name the program.
+- It reports no word timings, so align captions with `align-subtitles.mjs`. `speed` is applied by FFmpeg.
 
 ## Notes & caveats
 

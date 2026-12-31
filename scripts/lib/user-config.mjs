@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { CCGEN_MODELS, DEFAULT_CCGEN_MODEL } from './ccgen-env.mjs';
 import { CLONE_MODEL_NAMES, readVoiceProfile, voiceProfileDir } from './clone-env.mjs';
 import { DEFAULT_KOKORO_PRECISION, DEFAULT_KOKORO_VOICE, KOKORO_MODELS, KOKORO_VOICES } from './kokoro-env.mjs';
 import { DEFAULT_MAX_SENTENCE_WORDS } from './narration-text.mjs';
@@ -34,7 +35,7 @@ const text = (problem) => ({ parse: (value) => value, problem });
 
 /** Every setting a user can change, with its built-in default. */
 export const USER_SETTINGS = {
-  engine: { default: DEFAULT_ENGINE, about: 'narration engine; "clone" is your own cloned voice', ...oneOf(...ENGINES) },
+  engine: { default: DEFAULT_ENGINE, about: 'narration engine; "clone" is your own cloned voice, "ccgen" a voice of CC-Gen-Ultimate', ...oneOf(...ENGINES) },
   kokoroVoice: { default: DEFAULT_KOKORO_VOICE, about: 'Kokoro voice',
     ...text((value) => (KOKORO_VOICES.includes(value) ? null : 'must be a Kokoro voice; run: studio.mjs voices --provider kokoro')) },
   kokoroPrecision: { default: DEFAULT_KOKORO_PRECISION, about: 'Kokoro model size: fp32 is the cleanest, int8 the smallest',
@@ -54,8 +55,13 @@ export const USER_SETTINGS = {
   cloneDevice: { default: 'auto', about: 'processor for the cloning engine', ...oneOf('auto', 'gpu', 'cpu') },
   cloneLanguage: { default: null, about: 'language the cloned voice speaks, such as en or es',
     ...text((value) => (/^[a-z]{2,3}$/.test(value) ? null : 'must be a language code such as en or es')) },
+  ccgenVoice: { default: null, about: 'CC-Gen-Ultimate voice, by its name or key',
+    ...text((value) => (typeof value === 'string' && value.trim() ? null : 'must be a voice; run: studio.mjs voices --provider ccgen')) },
+  ccgenModel: { default: DEFAULT_CCGEN_MODEL, about: 'what speaks with your own CC-Gen-Ultimate voices', ...oneOf(...CCGEN_MODELS) },
+  ccgenLanguage: { default: null, about: 'language a CC-Gen-Ultimate voice speaks; null is its own',
+    ...text((value) => (/^[a-z]{2,3}$/.test(value) ? null : 'must be a language code such as en or es')) },
   fallbackEngine: { default: null, about: 'engine to use when the first one fails; null stops instead',
-    ...oneOf(null, ...ENGINES.filter((engine) => engine !== 'clone')) },
+    ...oneOf(null, ...ENGINES.filter((engine) => !['clone', 'ccgen'].includes(engine))) },
   speed: { default: 1, about: 'speaking speed; above 1 is faster', ...numberIn(0.5, 2) },
   bufferMs: { default: DEFAULT_BUFFER_MS, about: 'pause after each narrated line, in milliseconds', ...numberIn(0, 5000, true) },
   strictNarration: { default: false, about: 'stop on long sentences and unknown abbreviations', ...yesOrNo },
@@ -82,6 +88,9 @@ function checkSetting(key, value) {
 function checkTogether(config) {
   if (config.engine === 'clone' && !config.cloneVoice) {
     throw new Error('engine "clone" needs a cloned voice. Set it by name: studio.mjs config set voice <profile name>.');
+  }
+  if (config.engine === 'ccgen' && !config.ccgenVoice) {
+    throw new Error('engine "ccgen" needs a voice of CC-Gen-Ultimate. Set it by name: studio.mjs config set voice <name>.');
   }
   if (config.fallbackEngine && config.fallbackEngine === (config.engine ?? DEFAULT_ENGINE)) {
     throw new Error(`fallbackEngine must differ from engine (both are ${config.fallbackEngine}).`);
@@ -163,8 +172,8 @@ export function describeUserConfig(config = readUserConfig()) {
 /**
  * A video's narrationConfig with the user's defaults behind it. The video's own values always win. Two rules keep the
  * defaults from working against a voice the video chose: without an engine of its own, a video that names a Kokoro
- * voice or lists voice candidates keeps the built-in engine, and a video that names its own cloned voice ignores
- * the default cloning engine and language, which belong to another voice.
+ * voice or lists voice candidates keeps the built-in engine, and a video that names its own cloned or
+ * CC-Gen-Ultimate voice ignores the default model and language, which belong to another voice.
  */
 export function withUserDefaults(narration = {}, user = readUserConfig()) {
   const defaults = { ...user };
@@ -175,6 +184,10 @@ export function withUserDefaults(narration = {}, user = readUserConfig()) {
   if (narration.cloneVoice) {
     delete defaults.cloneModel;
     delete defaults.cloneLanguage;
+  }
+  if (narration.ccgenVoice) {
+    delete defaults.ccgenModel;
+    delete defaults.ccgenLanguage;
   }
   const merged = { ...defaults, ...narration };
   if (!('fallbackEngine' in narration) && merged.fallbackEngine === (merged.engine ?? DEFAULT_ENGINE)) delete merged.fallbackEngine;

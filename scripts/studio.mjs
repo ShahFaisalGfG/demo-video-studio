@@ -71,7 +71,7 @@ Lists the voices, downloads one, or speaks a sample line with one and plays it. 
 internet once a day; --downloaded lists only what is on this computer.
 
   --precision   Kokoro model size (default: your kokoroPrecision setting)
-  --language    for preview: the language a cloned voice speaks
+  --language    for preview: the language a cloned or CC-Gen-Ultimate voice speaks
   --yes         for a cloned voice: agree to the download of its engine`,
   clone: `Usage: node studio.mjs clone <name> [one step] [--model <engine>] [--json]
 
@@ -173,7 +173,7 @@ function config(options, [action = 'list', ...args]) {
     report(options, { saved, file: userConfigFile() }, `Saved: ${Object.keys(changes).map((key) => `${key} = ${saved[key]}`).join(', ')}\n`
       + 'Videos that choose their own value keep it. Narrate an existing video again to use the new default.');
   } else if (action === 'reset') {
-    const saved = resetUserConfig(args.flatMap((key) => (key === 'voice' ? ['engine', 'kokoroVoice', 'piperVoice', 'speaker', 'cloneVoice', 'cloneModel'] : [key])));
+    const saved = resetUserConfig(args.flatMap((key) => (key === 'voice' ? ['engine', 'kokoroVoice', 'piperVoice', 'speaker', 'cloneVoice', 'cloneModel', 'ccgenVoice', 'ccgenModel', 'ccgenLanguage'] : [key])));
     report(options, { saved, file: userConfigFile() }, args.length ? `Back to the built-in value: ${args.join(', ')}` : 'Every setting is back to its built-in value.');
   } else throw new Error(`Use config list, get, set, or reset.\n\n${HELP.config}`);
 }
@@ -237,7 +237,7 @@ function play(file) {
 async function previewVoice(id, provider, narration, options) {
   const text = options.text ?? sampleLine(narrationLanguage(narration));
   if (!text?.trim()) throw new Error(`There is no sample line in this voice's language yet. Add --text "a sentence in ${narrationLanguage(narration)}".`);
-  const file = path.resolve(options.output ?? path.join(demoVideoHome(), 'previews', `${provider}-${id}.wav`));
+  const file = path.resolve(options.output ?? path.join(demoVideoHome(), 'previews', `${provider}-${id.replace(/[^\p{L}\p{N}_-]+/gu, '-')}.wav`));
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
     await synthesize(text, file, narration);
@@ -259,7 +259,7 @@ async function voices(options, [action, ...args], argv) {
   if (runInRuntime(argv)) return undefined;
   // Speed, precision, and processor come from the user's defaults, so a preview sounds like the next video.
   const narration = { ...withUserDefaults(chosen), fallbackEngine: null,
-    ...(options.precision ? { kokoroPrecision: options.precision } : {}), ...(options.language ? { cloneLanguage: options.language } : {}) };
+    ...(options.precision ? { kokoroPrecision: options.precision } : {}), ...(options.language ? { cloneLanguage: options.language, ccgenLanguage: options.language } : {}) };
   await installVoice(narration, options);
   if (action === 'preview') return previewVoice(id, provider, narration, options);
   return report(options, { voice: id, provider, ready: true }, `${id} (${PROVIDERS[provider]}) is ready.`);

@@ -1,4 +1,4 @@
-// Tests setup planning, user defaults, the voice list, the cloning steps, and the installer. Everything happens in a
+// Tests setup planning, user defaults, the voice list, the cloning steps, CC-Gen-Ultimate's voices, and the installer. Everything happens in a
 // temporary home folder with stand-in npm packages, so nothing reaches the network or the user's own files.
 // Run it from the skill folder: node scripts/studio-test.mjs
 
@@ -16,7 +16,8 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-studio-test-'));
 const home = path.join(root, 'home');
 const runtime = path.join(home, '.demo_video');
 fs.mkdirSync(home);
-Object.assign(process.env, { HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, '.codex'), DEMO_VIDEO_NO_UPDATE_CHECK: '1' });
+Object.assign(process.env, { HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, '.codex'), DEMO_VIDEO_NO_UPDATE_CHECK: '1',
+  DEMO_VIDEO_CCGEN: '' }); // The tests never open this computer's own CC-Gen-Ultimate.
 delete process.env.DEMO_BASE_URL;
 
 // Loaded after the home folder is set, because some paths are read on import.
@@ -300,6 +301,84 @@ function testCloneSteps() {
   assert.ok(CLONE_MODELS['qwen3-tts'].commercial);
 }
 
+/** Stands in for `ccgen`: the same two commands and events. A clip holds its text and the options it was spoken with. */
+const FAKE_CCGEN = `
+const fs = require('fs');
+const [command, ...args] = process.argv.slice(2);
+const option = (name) => args[args.indexOf(name) + 1];
+const emit = (event) => console.log(JSON.stringify(event));
+if (command === 'voices') {
+  const own = (name, more) => ({ key: 'library:' + name.length, name, language: 'ur', seconds: 9, text: 'x', ...more });
+  emit({ saved: [own('Amina', { consent: true, fingerprint: process.env.FAKE_FINGERPRINT ?? 'one' }), own('Stranger', {})],
+    stock: [{ key: 'kokoro:af_heart', name: 'Heart', language: 'en', use: 'any' }, { key: 'piper:es_ES-x-medium', name: 'X', language: 'es', use: 'personal' }] });
+} else if (option('--voices') === 'xtts') {
+  emit({ event: 'done', ok: false, exit_code: 2, message: 'Accept the licence first.' });
+  process.exitCode = 2;
+} else {
+  fs.appendFileSync(process.env.FAKE_STARTS, 'start\\n');
+  console.log('{a library says hello');
+  require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    const { text, out } = JSON.parse(line);
+    if (text.includes('crash')) process.exit(3);
+    if (text.includes('refuse')) return emit({ event: 'error', input: out, message: 'This line is no good.' });
+    fs.writeFileSync(option('--output-dir') + '/' + out, [text, option('--voice'), option('--to'), option('--voices')].join('|'));
+    emit({ event: 'speech', input: out, unclear: text.includes('mumble') });
+    emit({ event: 'file', input: out });
+  });
+}`;
+
+async function testCcgenVoices() {
+  const program = path.join(root, 'fake-ccgen.cjs');
+  const starts = path.join(root, 'starts.txt');
+  fs.writeFileSync(program, FAKE_CCGEN);
+  studioFails(/No voice is named "Amina"/, 'config', 'set', 'voice', 'Amina');
+  assert.deepEqual(studioJson('voices', '--provider', 'ccgen').voices, [], 'without the app there is nothing to list');
+  Object.assign(process.env, { DEMO_VIDEO_CCGEN: JSON.stringify([process.execPath, program]), FAKE_STARTS: starts });
+  const synthesizer = await import('./lib/synthesize.mjs');
+  const warnings = [];
+  const { warn } = console;
+  try {
+    const ids = (...args) => studioJson('voices', ...args).voices.filter((voice) => voice.provider === 'ccgen').map((voice) => voice.id);
+    assert.deepEqual(ids('--downloaded'), ['Amina'], 'a voice without consent is not offered');
+    assert.deepEqual(ids('--provider', 'ccgen'), ['Amina', 'kokoro:af_heart', 'piper:es_ES-x-medium']);
+    assert.deepEqual(studioJson('config', 'set', 'voice', 'amina').saved, { engine: 'ccgen', ccgenVoice: 'Amina' });
+    studioFails(/no consent recording/, 'config', 'set', 'voice', 'Stranger');
+    studioFails(/ccgenModel must be one of/, 'config', 'set', 'ccgenModel', 'other');
+    assert.deepEqual(studioJson('config', 'reset', 'voice').saved, {});
+    assert.throws(() => setUserConfig({ engine: 'ccgen' }), /needs a voice of CC-Gen-Ultimate/);
+    assert.equal(withUserDefaults({ engine: 'ccgen', ccgenVoice: 'Amina' }, { ccgenLanguage: 'es' }).ccgenLanguage, undefined);
+    assert.equal(narrationLanguage({ engine: 'ccgen', ccgenVoice: 'Amina' }), 'ur');
+    const preview = studioJson('voices', 'preview', 'kokoro:af_heart', '--no-play', '--text', 'Hi there.');
+    assert.equal(fs.readFileSync(preview.file, 'utf8'), 'Hi there.|kokoro:af_heart|en|zonos');
+    assert.equal(path.basename(preview.file), 'ccgen-kokoro-af_heart.wav');
+
+    console.warn = (line) => warnings.push(line);
+    fs.rmSync(starts, { force: true });
+    const amina = { engine: 'ccgen', ccgenVoice: 'Amina' };
+    const file = path.join(root, 'line.wav');
+    const speak = async (text, config = amina) => (await synthesizer.synthesize(text, file, config)) && fs.readFileSync(file, 'utf8');
+    assert.equal(await speak('One.'), 'One.|library:5|ur|zonos');
+    assert.equal(await speak('سلام'), 'سلام|library:5|ur|zonos');
+    await assert.rejects(speak('refuse this'), (error) => error.cause.message === 'This line is no good.');
+    assert.equal(await speak('mumble'), 'mumble|library:5|ur|zonos');
+    assert.equal(fs.readFileSync(starts, 'utf8'), 'start\n', 'one program speaks the whole narration');
+    assert.match(warnings.at(-1), /hard to understand/);
+    assert.equal(await speak('Hola.', { engine: 'ccgen', ccgenVoice: 'piper:es_ES-x-medium' }), 'Hola.|piper:es_ES-x-medium|es|zonos');
+    assert.match(warnings.at(-1), /personal use only/);
+    await assert.rejects(speak('Hi.', { ...amina, ccgenModel: 'xtts' }), (error) => error.cause.message === 'Accept the licence first.');
+    assert.match(warnings.at(-1), /non-commercial/);
+    await assert.rejects(speak('crash'), (error) => /ended with code 3/.test(error.cause.message));
+    assert.equal(await speak('Again.'), 'Again.|library:5|ur|zonos', 'a new program starts after a crash');
+    await assert.rejects(speak('Hi.', { ...amina, ccgenVoice: 'Stranger' }), (error) => /no consent recording/.test(error.cause.message));
+    await assert.rejects(speak('Hi.', { engine: 'ccgen' }), /needs narrationConfig\.ccgenVoice/);
+    await assert.rejects(speak('Hi.', { fallbackEngine: 'piper', engine: 'piper' }), /fallbackEngine/);
+  } finally {
+    await synthesizer.disposeSynthesizer();
+    console.warn = warn;
+    process.env.DEMO_VIDEO_CCGEN = '';
+  }
+}
+
 /** The installer finds the agents on this computer, keeps existing copies, and finishes the others. */
 function testInstaller() {
   const skill = path.join(root, 'skill');
@@ -338,10 +417,11 @@ try {
   testPreview();
   testLinkedHome();
   testCloneSteps();
+  await testCcgenVoices();
   testInstaller();
   const definition = testDefinition('http://127.0.0.1:1');
   assert.equal(definition.narrationConfig.engine, 'kokoro', 'the setup video does not depend on user defaults');
-  console.log('studio test passed: help, setup plan, defaults, voices, previews, cloning steps, installer');
+  console.log('studio test passed: help, setup plan, defaults, voices, previews, cloning steps, CC-Gen-Ultimate voices, installer');
 } finally {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

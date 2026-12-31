@@ -2,7 +2,8 @@
 //
 // Kokoro v1.0 is the primary engine and defaults to the am_michael US English
 // male voice with the full-precision model. One Kokoro worker process serves a
-// whole narration batch, so the model loads once. Piper is the second engine,
+// whole narration batch, so the model loads once; "ccgen" keeps CC-Gen-Ultimate's
+// command line open in the same way. Piper is the second engine,
 // selected with engine "piper" or allowed as fallbackEngine. TinyTTS remains an
 // explicit last-resort fallback. A failure never changes voices unless the
 // definition names a fallback engine.
@@ -17,8 +18,9 @@ import { demoVideoHome } from './npm-env.mjs';
 import { runInstaller } from './python-venv.mjs';
 import { DEFAULT_KOKORO_VOICE, ensureKokoroEnv, kokoroLanguage } from './kokoro-env.mjs';
 import { cloneEnvironment, cloneModelDir, ensureCloneEnv, licenseWarning, readVoiceProfile, resolveCloneModel, voiceProfileDir } from './clone-env.mjs';
+import { DEFAULT_CCGEN_MODEL, ccgenClipFolder, ccgenCommand, ccgenUseWarning, isCcgenStock, usableCcgenVoice } from './ccgen-env.mjs';
 
-export const ENGINES = ['kokoro', 'piper', 'tiny-tts', 'clone'];
+export const ENGINES = ['kokoro', 'piper', 'tiny-tts', 'clone', 'ccgen'];
 export const DEFAULT_ENGINE = 'kokoro';
 export const DEFAULT_PIPER_VOICE = 'en_US-ryan-medium';
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'kokoro-worker.py');
@@ -33,6 +35,7 @@ const KOKORO_CLIP_MS = 120_000;
 let tinyTtsInstance;
 let kokoroWorker;
 let cloneWorker;
+let ccgenWorker;
 
 async function getTinyTts() {
   if (!tinyTtsInstance) {
@@ -85,14 +88,19 @@ function synthesizeWithPiper(text, outPath, cfg = {}) {
   execFileSync(piperBin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] });
 }
 
-function readReply(worker, line) {
-  if (!line.startsWith('{')) return;
-  let reply;
+/** One line of a worker's output as an object, or null for anything a library printed in between. */
+function readObject(line) {
+  if (!line.startsWith('{')) return null;
   try {
-    reply = JSON.parse(line);
+    return JSON.parse(line);
   } catch {
-    return;
+    return null;
   }
+}
+
+function readReply(worker, line) {
+  const reply = readObject(line);
+  if (!reply) return;
   if (reply.ready) {
     worker.started(reply);
     return;
@@ -209,10 +217,72 @@ async function synthesizeWithClone(text, outPath, cfg) {
     model: worker.model };
 }
 
+/** Take one event line of `ccgen speak --json`; events about a clip name its file. */
+function readCcgenEvent(worker, line) {
+  const { event, input, message, ok, unclear } = readObject(line) ?? {};
+  if (event === 'done' && !ok) worker.reason = message; // A refusal, such as a license to accept, says why here.
+  if (event === 'warning') console.warn(`[ccgen] ${message}`);
+  const job = worker.pending.get(input);
+  if (!job) return;
+  if (event === 'speech') job.unclear = unclear;
+  if (event !== 'file' && event !== 'error') return;
+  worker.pending.delete(input);
+  if (event === 'file') job.resolve({ unclear: job.unclear });
+  else job.reject(new Error(message));
+}
+
+/** Start `ccgen speak` for a voice; it loads the voice for the first clip and waits for more until it is closed. */
+async function startCcgen(cfg) {
+  const voice = usableCcgenVoice(cfg.ccgenVoice);
+  const model = cfg.ccgenModel ?? DEFAULT_CCGEN_MODEL;
+  const language = cfg.ccgenLanguage ?? voice.language;
+  const key = `${voice.key}|${model}|${language}`;
+  if (ccgenWorker?.key === key) return ccgenWorker;
+  await disposeCcgen();
+  const warning = ccgenUseWarning(voice, model);
+  if (warning) console.warn(`[ccgen] WARNING: ${warning}`);
+  const folder = ccgenClipFolder();
+  const [program, ...first] = ccgenCommand();
+  const child = spawn(program, [...first, 'speak', '--lines', '-', '--output-dir', folder, '--voice', voice.key,
+    '--to', language, '--voices', model, '--existing', 'replace', '--json'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  const worker = { key, folder, child, pending: new Map(), sequence: 0 };
+  readline.createInterface({ input: child.stdout }).on('line', (line) => readCcgenEvent(worker, line));
+  const stop = (error) => {
+    for (const job of worker.pending.values()) job.reject(error);
+    worker.pending.clear();
+    if (ccgenWorker === worker) ccgenWorker = undefined;
+    fs.rmSync(folder, { recursive: true, force: true });
+  };
+  child.once('error', stop);
+  child.stdin.on('error', () => {}); // It ended early; "close" says why.
+  child.once('close', (code) => stop(new Error(worker.reason ?? `ccgen ended with code ${code}.`)));
+  ccgenWorker = worker;
+  return worker;
+}
+
+/** Speak one clip with a CC-Gen-Ultimate voice. It speaks at one pace, so another speed is made by FFmpeg. */
+async function synthesizeWithCcgen(text, outPath, cfg) {
+  const worker = await startCcgen(cfg);
+  const name = `${++worker.sequence}.wav`;
+  const reply = new Promise((resolve, reject) => worker.pending.set(name, { resolve, reject }));
+  worker.child.stdin.write(`${JSON.stringify({ text, out: name })}\n`);
+  // The first clip may wait for the app to download its model.
+  const { unclear } = await withTimeout(reply, worker.sequence === 1 ? CLONE_START_MS : CLONE_CLIP_MS, worker, 'ccgen did not finish a clip');
+  if (unclear) console.warn(`[ccgen] this line may be hard to understand, so listen to it: ${JSON.stringify(text.slice(0, 60))}`);
+  const spoken = path.join(worker.folder, name);
+  if ((cfg.speed ?? 1) === 1) fs.copyFileSync(spoken, outPath);
+  else {
+    const { default: ffmpeg } = await import('ffmpeg-static');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-i', spoken, '-af', `atempo=${cfg.speed}`, outPath]);
+  }
+  fs.rmSync(spoken, { force: true });
+}
+
 /** Voice label recorded in manifests and reports for an engine. */
 export function voiceLabel(engine, cfg = {}) {
   if (engine === 'kokoro') return cfg.kokoroVoice ?? DEFAULT_KOKORO_VOICE;
   if (engine === 'clone') return `${cfg.cloneVoice} (${resolveCloneModel(cfg)})`;
+  if (engine === 'ccgen') return isCcgenStock(cfg.ccgenVoice) ? cfg.ccgenVoice : `${cfg.ccgenVoice} (${cfg.ccgenModel ?? DEFAULT_CCGEN_MODEL})`;
   if (engine === 'piper') return cfg.piperModel ? path.basename(cfg.piperModel) : cfg.piperVoice ?? DEFAULT_PIPER_VOICE;
   return cfg.speaker ?? 'MALE';
 }
@@ -221,7 +291,8 @@ export function voiceLabel(engine, cfg = {}) {
 async function runEngine(engine, text, outPath, cfg) {
   if (engine === 'kokoro') return { words: await synthesizeWithKokoro(text, outPath, cfg) };
   if (engine === 'clone') return { clone: await synthesizeWithClone(text, outPath, cfg) };
-  if (engine === 'piper') synthesizeWithPiper(text, outPath, cfg);
+  if (engine === 'ccgen') await synthesizeWithCcgen(text, outPath, cfg);
+  else if (engine === 'piper') synthesizeWithPiper(text, outPath, cfg);
   else await synthesizeWithTinyTts(text, outPath, cfg);
   return {};
 }
@@ -241,6 +312,7 @@ export async function synthesize(text, outPath, cfg = {}) {
     throw new Error(`fallbackEngine must be null or another engine (${ENGINES.join(', ')}).`);
   }
   if (engine === 'clone' && !cfg.cloneVoice) throw new Error('engine "clone" needs narrationConfig.cloneVoice, a voice profile name.');
+  if (engine === 'ccgen' && !cfg.ccgenVoice) throw new Error('engine "ccgen" needs narrationConfig.ccgenVoice, a voice of CC-Gen-Ultimate.');
   try {
     return { engine, voice: voiceLabel(engine, cfg), ...await runEngine(engine, text, outPath, cfg) };
   } catch (error) {
@@ -280,10 +352,25 @@ async function disposeClone() {
   });
 }
 
-/** Release the Kokoro and cloning workers and the TinyTTS model after a narration batch completes. */
+async function disposeCcgen() {
+  const worker = ccgenWorker;
+  if (!worker) return;
+  ccgenWorker = undefined;
+  await new Promise((resolve) => {
+    if (worker.child.exitCode !== null) {
+      resolve();
+      return;
+    }
+    worker.child.once('close', resolve);
+    worker.child.stdin.end();
+  });
+}
+
+/** Release the Kokoro, cloning, and ccgen workers and the TinyTTS model after a narration batch completes. */
 export async function disposeSynthesizer() {
   await disposeKokoro();
   await disposeClone();
+  await disposeCcgen();
   if (tinyTtsInstance) {
     await tinyTtsInstance.dispose();
     tinyTtsInstance = undefined;

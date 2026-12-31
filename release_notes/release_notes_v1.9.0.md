@@ -19,6 +19,7 @@ Demo Video Studio is an Agent Skill that turns a website or desktop workflow int
 - **A flight through the big picture.** A `flight` scene shows how a product works as a whole: the camera flies through a dark space from light to light, and the steps draw themselves on the words that name them. Words, icons, colors, and order come from your definition, the wind is made on your computer, and the same lights serve as chapter cards.
 - **Captions by sentence.** `"captions": { "style": "sentences" }` leaves no one or two words over, and a sound with its `text` is captioned too. `film.mjs plan --captions` lists them before anything is drawn.
 - **Motion check.** Every film clip is measured for hard starts and stops, jumps, missing or doubled frames, and trembling text. A click that changes nothing on the page is reported.
+- **CC-Gen-Ultimate's voices.** Where that app is installed, `engine: "ccgen"` narrates with its voices, and nothing is installed twice. A voice saved from a person needs their consent recorded in the app.
 - **Words that must not be seen.** `film.forbid` stops a recording when one of them is on the page.
 - **Shared settings.** `"extends"` fills a definition from another file. `locale` and `timezoneId` set the browser's language and time zone.
 
