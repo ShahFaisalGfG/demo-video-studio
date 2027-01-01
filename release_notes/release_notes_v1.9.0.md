@@ -31,12 +31,45 @@ Demo Video Studio is an Agent Skill that turns a website or desktop workflow int
 - **1440p is the default.** A wide video that names no size is finished 1440 pixels high, course lessons and the desktop template included. Set `outputSize` for another size. Shorts, feed videos, and GIFs keep theirs.
 - In `verify-steps.mjs`, `scroll` can move to an element or inside a container, and in film mode every step waits for its `readySelector`.
 - `verify-narration.mjs` reads the table of a film as well, and no longer takes the silence before a word for a late caption.
+- A video gets its name only after its checks pass. One that fails is kept as `NAME.rejected.mp4`, so an earlier good video stays.
+
+---
+
+## Fixed
+
+- **Captions in every script.** Chinese, Japanese, and other scripts without spaces are cut into words and lines where they may break. Captions no longer overlap or end before they begin.
+- **Shortened silences stay in step.** `compact-silence.mjs` works frame by frame, so voice, picture, and captions stay together however many gaps a video has.
+- **Colors and frame rate.** A new encode keeps the colors its source names, and an edited video keeps its frame rate with the FFmpeg for Linux.
+- **Music under a silent video.** `deliver-video.mjs` adds it now, where it left the video silent before.
+- **Patching a video.** `patch-video-gop.mjs` copies the sound whole, so it can't shift or lose its end.
+- **Desktop recording.** On Windows, a step types letters that the keyboard layout doesn't have. The steps stop when the capture stops.
+- **Recording your voice on Linux** uses `arecord` from the package `alsa-utils`.
+- **Deleting a cloned voice** also removes its preview, its trials, and the clips of a narration that was stopped.
+- **Setup and updates.** A download or install that was stopped halfway is noticed and done again. An update is complete before it replaces the working copy.
+
+---
+
+## Security
+
+A recording definition or a voice folder can come from someone else, so they can do less by themselves:
+
+- A definition reads a variable that looks like an account key only when its name begins with `DEMO_` or `DEMO_VIDEO_VARIABLES` allows it.
+- `audioMasteringFilter` takes known sound filters only, and none that write a file.
+- A picture check sends pictures to a server on the internet only when `DEMO_VLM_BASE_URL` names it.
+- Saved voice data is read as plain values and can't run code.
 
 ---
 
 ## Upgrading
 
 Say yes when your agent offers the update, then run bootstrap from the updated skill. There is nothing new to download. To use film mode for an existing definition, add `"motion": "film"`, and replace `zoom` steps with `camera` or `spotlight` where you want them timed by the voice. See `references/film.md`.
+
+Some mistakes that passed silently before now stop with a message:
+
+- A variable that isn't set. Write `${NAME}` with braces: without them only names that begin with `DEMO_` are read, and other text such as `$USD` stays.
+- A `storageState` file that doesn't exist, unless `authRefresh` makes it.
+- `quality.requireEvidence` without `evidence` entries.
+- A `loudnorm` in `audioMasteringFilter` whose options have no names. Write `loudnorm=I=-18:TP=-2`.
 
 ---
 
